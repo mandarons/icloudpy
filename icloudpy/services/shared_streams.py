@@ -237,15 +237,16 @@ class SharedAsset:
 
     def _version(self, prefix):
         fields = self._master_record["fields"]
-        rendition = fields.get(f"{prefix}Res")
-        if not rendition:
+        value = fields.get(f"{prefix}Res", {}).get("value")
+        # A rendition Apple is still processing has no size or URL yet. It does not exist for us.
+        if not isinstance(value, dict) or value.get("size") is None or not value.get("downloadURL"):
             return None
         return {
             "filename": self.filename,
             "width": fields.get(f"{prefix}Width", {}).get("value"),
             "height": fields.get(f"{prefix}Height", {}).get("value"),
-            "size": rendition["value"]["size"],
-            "url": rendition["value"]["downloadURL"],
+            "size": value["size"],
+            "url": value["downloadURL"],
             "type": fields.get(f"{prefix}FileType", {}).get("value"),
         }
 
@@ -253,15 +254,19 @@ class SharedAsset:
     def versions(self):
         """Gets the renditions Apple holds, by name.
 
-        ``original`` is the still's ``resOriginalRes``, or a movie's medium video, which is the best Apple keeps.
+        ``original`` is the still's ``resOriginalRes``. For a movie it is the medium video, or the small one
+        when that is all Apple kept. A rendition without a size or URL is left out.
         """
         if self._versions is None:
             self._versions = {}
-            original = "resVidMed" if self.item_type == "movie" else "resOriginal"
-            for name, prefix in {"original": original, **self.VERSION_LOOKUP}.items():
+            for name, prefix in self.VERSION_LOOKUP.items():
                 version = self._version(prefix)
                 if version:
                     self._versions[name] = version
+            prefixes = ("resVidMed", "resVidSmall") if self.item_type == "movie" else ("resOriginal",)
+            original = next(filter(None, map(self._version, prefixes)), None)
+            if original:
+                self._versions["original"] = original
         return self._versions
 
     @property
