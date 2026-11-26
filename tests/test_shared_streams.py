@@ -197,14 +197,17 @@ class SharedAlbumDetailsTests(unittest.TestCase):
         assert self.album(creationdate=True).created is None
 
     def test_subscribed_album_carries_owner_first_name(self):
-        album = self.album(ownerfirstname="Sam", ownerlastname="Rivers")
+        album = self.album(firstname="Sam", lastname="Rivers", personid="20000000001", subscriptiondate=1700000000000)
         assert album.owned is False
         assert album.owner_first_name == "Sam"
+        assert album.owner_person_id == "20000000001"
+        assert album.subscribed == datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)
 
     def test_subscribed_album_without_a_first_name(self):
-        album = self.album(owneremail="sam@example.invalid")
+        album = self.album(personid="20000000001", firstname="")
         assert album.owned is False
         assert album.owner_first_name is None
+        assert album.subscribed is None
 
     def test_own_album_has_no_owner(self):
         album = self.album()
@@ -227,6 +230,33 @@ class SharedAlbumDetailsTests(unittest.TestCase):
             assert len(hosts) == 1
             assert url.startswith(f"https://{hosts.pop()}-sharedstreams.icloud.com/")
         assert all(a.ctag == f"ctag-{a.guid}" and a.name == f"Album {a.guid}" for a in albums)
+
+    def test_view_ownerdsid_settles_owned(self):
+        mine = {"albumguid": ALBUM_BEACH, "ownerdsid": int(DSID)}
+        theirs = {"albumguid": ALBUM_HIKE, "ownerdsid": "20000000001"}
+        service, _ = make_service(ResponseMock({"albums": [mine, theirs]}))
+        # getchanges said "subscribed" for the first and said nothing for the second.
+        first = SharedAlbum(service, {"albumguid": ALBUM_BEACH, "personid": "x", "firstname": "Sam"})
+        second = SharedAlbum(service, {"albumguid": ALBUM_HIKE})
+        service.views([first, second])
+        assert first.owned is True
+        assert second.owned is False
+
+    def test_view_without_ownerdsid_keeps_the_getchanges_guess(self):
+        service, _ = make_service(ResponseMock({"albums": [{"albumguid": ALBUM_BEACH}]}))
+        album = SharedAlbum(service, {"albumguid": ALBUM_BEACH, "personid": "x"})
+        service.views([album])
+        assert album.owned is False
+
+    def test_attributes_win_over_top_level_for_name_and_created(self):
+        album = self.album(name="Top", created=1, attributes={"name": "Beach Week", "creationDate": 1700000000000})
+        assert album.created == datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)
+        service, _ = make_service(
+            ResponseMock({"albums": [{"albumguid": ALBUM_BEACH, "name": "Top", "attributes": {"name": "Beach Week"}}]})
+        )
+        named = SharedAlbum(service, {"albumguid": ALBUM_BEACH})
+        service.views([named])
+        assert named.name == "Beach Week"
 
     def test_view_missing_album_keeps_ctag_none(self):
         session = ViewSession(known={"p42-album-0"})

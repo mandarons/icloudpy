@@ -46,10 +46,11 @@ def _is_album(entry):
 
 
 def _lowered(entry):
-    """An entry's keys and its ``attributes``' keys, lower-cased. Top-level keys win."""
+    """An entry's keys and its ``attributes``' keys, lower-cased. ``attributes`` win."""
+    merged = {k.lower(): v for k, v in entry.items()}
     attributes = entry.get("attributes")
-    merged = {k.lower(): v for k, v in attributes.items()} if isinstance(attributes, dict) else {}
-    merged.update({k.lower(): v for k, v in entry.items()})
+    if isinstance(attributes, dict):
+        merged.update({k.lower(): v for k, v in attributes.items()})
     return merged
 
 
@@ -91,9 +92,12 @@ class SharedAlbum:
         parts = [part for part in location.path.split("/") if part]
         self.token = parts[0] if parts else None
         lowered = _lowered(entry)
-        # Albums shared with us carry their owner's details, our own albums do not.
-        self.owned = not any(key.lower().startswith("owner") for key in entry)
-        self.owner_first_name = lowered.get("ownerfirstname")
+        # Albums shared with us carry their owner's details in getchanges, our own albums do not.
+        # The view's ownerdsid settles it once views() has run.
+        self.owned = "personid" not in lowered and "firstname" not in lowered
+        self.owner_first_name = lowered.get("firstname") or None
+        self.owner_person_id = lowered.get("personid")
+        self.subscribed = _to_datetime(lowered.get("subscriptiondate"))
         self.created = _to_datetime(_first(lowered, *self.CREATED_KEYS))
         # Filled by SharedStreamsService.views().
         self.name = None
@@ -127,6 +131,8 @@ class SharedAlbum:
         lowered = _lowered(entry)
         self.name = _first(lowered, *self.NAME_KEYS)
         self.ctag = lowered.get("albumctag")
+        if lowered.get("ownerdsid") is not None:
+            self.owned = str(lowered["ownerdsid"]) == str(self._service.dsid)
         if self.created is None:
             self.created = _to_datetime(_first(lowered, *self.CREATED_KEYS))
 
