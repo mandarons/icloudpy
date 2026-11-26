@@ -552,6 +552,35 @@ class SharedAssetTests(unittest.TestCase):
         )
         assert make_asset(uti="x", filename=None).item_type == "image"
 
+    def test_movie_with_only_a_small_video_uses_it_as_original(self):
+        movie = make_asset(
+            ("resVidSmall", 3000, 640, 360, "com.apple.quicktime-movie"),
+            uti="com.apple.quicktime-movie",
+            filename="MVI_0002.MOV",
+        )
+        assert movie.versions["original"]["url"].endswith("resVidSmall")
+        assert movie.size == 3000
+
+    def test_movie_prefers_medium_over_small(self):
+        movie = make_asset(("resVidSmall", 3, 1, 1, None), ("resVidMed", 7, 1, 1, None), uti="public.mpeg-4")
+        assert movie.versions["original"]["size"] == 7
+
+    def test_rendition_still_processing_does_not_exist(self):
+        for broken in ({"value": {"downloadURL": "https://x.invalid/a"}}, {"value": {"size": 5}}, {"value": None}, {}):
+            service, _ = make_service()
+            master, asset = photo_pair(1)
+            master["fields"]["resOriginalRes"] = broken
+            photo = SharedAsset(service, master, asset)
+            assert photo.size is None
+            assert "original" not in photo.versions
+            assert photo.download() is None
+            assert photo.thumbnail_url is not None
+
+    def test_movie_falls_back_to_small_when_medium_is_processing(self):
+        movie = make_asset(("resVidSmall", 3, 1, 1, None), uti="public.mpeg-4")
+        movie._master_record["fields"]["resVidMedRes"] = {"value": {"size": 7}}
+        assert movie.versions["original"]["size"] == 3
+
     def test_size_is_none_without_an_original(self):
         assert make_asset().size is None
         assert make_asset().versions == {}
