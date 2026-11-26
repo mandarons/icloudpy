@@ -26,7 +26,7 @@ GETCHANGES_OK = {
             "albumguid": ALBUM_HIKE,
             "albumlocation": f"https://p77-sharedstreams.icloud.com/{TOKEN_HIKE}/sharedstreams/",
             "personid": "20000000002",
-            "ownerfirstname": "Sam",
+            "firstname": "Sam",
         },
     ],
     "albumstatechanges": [ALBUM_BEACH],
