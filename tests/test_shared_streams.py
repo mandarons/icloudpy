@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from icloudpy.exceptions import ICloudPyAPIResponseException, ICloudPyServiceNotActivatedException
-from icloudpy.services.shared_streams import SharedAlbum, SharedChanges, SharedStreamsService
+from icloudpy.services.shared_streams import SharedAlbum, SharedAsset, SharedChanges, SharedStreamsService
 
 from . import ICloudPyServiceMock, ResponseMock
 from .const import AUTHENTICATED_USER, VALID_PASSWORD
@@ -15,8 +15,12 @@ from .const_shared_streams import (
     ALBUM_HIKE,
     DSID,
     GETCHANGES_OK,
+    PERSON_SAM,
     TOKEN_BEACH,
     TOKEN_HIKE,
+    asset_record,
+    master_record,
+    photo_pair,
 )
 
 ROOT = "https://p31-sharedstreams.icloud.com:443"
@@ -31,12 +35,18 @@ class FakeSession:
         self.calls = []
 
     def post(self, url, **kwargs):
-        self.calls.append((url, kwargs))
-        return self.responses.pop(0)
+        return self._next(url, kwargs)
 
     def get(self, url, **kwargs):
+        return self._next(url, kwargs)
+
+    def _next(self, url, kwargs):
         self.calls.append((url, kwargs))
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            # The real session raises on an error status.
+            raise response
+        return response
 
 
 def make_service(*responses, root=ROOT):
@@ -282,3 +292,204 @@ class SharedAlbumsPropertyTests(unittest.TestCase):
         del api._webservices["sharedstreams"]
         with pytest.raises(ICloudPyServiceNotActivatedException):
             api.shared_albums  # noqa: B018
+
+
+def records_response(*pairs):
+    return ResponseMock({"records": [record for pair in pairs for record in pair]})
+
+
+def make_album(*responses):
+    service, session = make_service(*responses)
+    album = SharedAlbum(
+        service,
+        {
+            "albumguid": ALBUM_BEACH,
+            "albumlocation": f"https://p42-sharedstreams.icloud.com/{TOKEN_BEACH}/sharedstreams/",
+        },
+    )
+    return album, session
+
+
+def make_asset(*renditions, uti="public.jpeg", filename="IMG_0001.JPG", **master_kwargs):
+    service, _ = make_service()
+    master = master_record("master-1", filename, uti=uti, renditions=renditions, **master_kwargs)
+    return SharedAsset(service, master, asset_record("asset-1", "master-1"))
+
+
+class SharedAssetListingTests(unittest.TestCase):
+    """SharedAlbum.assets paging and pairing."""
+
+    def test_limit_is_cumulative(self):
+        album, session = make_album(
+            records_response(*[photo_pair(n) for n in range(500)]),
+            records_response(photo_pair(500)),
+        )
+        assets = list(album.assets())
+        assert len(assets) == 501
+        first, second = (kwargs["json"] for _, kwargs in session.calls)
+        assert first == {"albumguid": ALBUM_BEACH, "offset": "0", "limit": "500"}
+        assert second == {"albumguid": ALBUM_BEACH, "offset": "500", "limit": "1000"}
+        url = session.calls[0][0]
+        assert url == f"https://p42-sharedstreams.icloud.com/{TOKEN_BEACH}/sharedstreams/webgetassets"
+
+    def test_stops_on_short_page(self):
+        album, session = make_album(records_response(photo_pair(1), photo_pair(2)))
+        assert [a.id for a in album.assets(page_size=3)] == ["master-1", "master-2"]
+        assert len(session.calls) == 1
+
+    def test_empty_album_makes_one_call(self):
+        album, session = make_album(ResponseMock({"albums": []}))
+        assert list(album.assets()) == []
+        assert len(session.calls) == 1
+
+    def test_pairs_assets_with_masters(self):
+        orphan_master = [master_record("master-9", "IMG_0009.JPG")]
+        orphan_asset = [asset_record("asset-8", "master-missing")]
+        album, _ = make_album(records_response(photo_pair(1), orphan_master, orphan_asset, [{"recordType": "X"}]))
+        assert [a.id for a in album.assets()] == ["master-1"]
+
+    def test_asset_without_a_usable_master_ref_is_skipped(self):
+        bad = {"recordName": "asset-7", "recordType": "CPLAsset", "fields": {"masterRef": {"value": "oops"}}}
+        none = {"recordName": "asset-6", "recordType": "CPLAsset", "fields": {}}
+        album, _ = make_album(records_response(photo_pair(1), [bad, none]))
+        assert [a.id for a in album.assets(page_size=5)] == ["master-1"]
+
+    def test_page_error_raises(self):
+        album, _ = make_album(
+            records_response(photo_pair(1), photo_pair(2)),
+            ICloudPyAPIResponseException("Gateway Time-out", 504),
+        )
+        pages = album.assets(page_size=2)
+        assert next(pages).id == "master-1"
+        assert next(pages).id == "master-2"
+        with pytest.raises(ICloudPyAPIResponseException):
+            next(pages)
+
+    def test_a_host_move_is_followed_and_remembered(self):
+        album, session = make_album(
+            ResponseMock({}, status_code=330, headers={"X-Apple-MMe-Host": "p55-sharedstreams.icloud.com"}),
+            records_response(photo_pair(1)),
+        )
+        assert len(list(album.assets())) == 1
+        assert session.calls[1][0].startswith("https://p55-sharedstreams.icloud.com/")
+        assert album.host == "p55"
+
+    def test_album_without_a_token_raises(self):
+        service, session = make_service()
+        album = SharedAlbum(service, {"albumguid": ALBUM_BEACH})
+        with pytest.raises(ICloudPyAPIResponseException):
+            list(album.assets())
+        assert session.calls == []
+
+
+class SharedAssetTests(unittest.TestCase):
+    """SharedAsset, field by field."""
+
+    def test_surface_of_a_photo(self):
+        service, _ = make_service()
+        master, asset = photo_pair(3)
+        photo = SharedAsset(service, master, asset)
+        assert photo.id == "master-3"
+        assert photo.filename == "IMG_0003.JPG"
+        assert photo.created == datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)
+        assert photo.added_date == datetime(2023, 11, 14, 23, 13, 20, tzinfo=UTC)
+        assert photo.size == 1003
+        assert photo.item_type == "image"
+        assert photo.fingerprint == "fp-3"
+        assert photo.contributed_by == PERSON_SAM
+        assert photo.position == 3
+        assert photo.live_video is None
+        assert photo.thumbnail_url == "https://cvws.example.invalid/master-3/resJPEGThumb"
+        assert repr(photo) == "<SharedAsset: id=master-3>"
+        original = photo.versions["original"]
+        assert original == {
+            "filename": "IMG_0003.JPG",
+            "width": 2048,
+            "height": 1536,
+            "size": 1003,
+            "url": "https://cvws.example.invalid/master-3/resOriginal",
+            "type": "public.jpeg",
+        }
+        assert photo.versions is photo.versions
+
+    def test_filename_decodes_base64(self):
+        assert make_asset(filename="Beach Week é.HEIC").filename == "Beach Week é.HEIC"
+
+    def test_filename_missing_or_unreadable_is_none(self):
+        assert make_asset(filename=None).filename is None
+        service, _ = make_service()
+        master, asset = photo_pair(1)
+        master["fields"]["filenameEnc"] = {"value": "//4="}
+        assert SharedAsset(service, master, asset).filename is None
+
+    def test_missing_dates_are_none(self):
+        service, _ = make_service()
+        master = master_record("m", "a.jpg", created=None)
+        asset = asset_record("a", "m", added=None)
+        photo = SharedAsset(service, master, asset)
+        assert photo.created is None
+        assert photo.added_date is None
+
+    def test_live_photo_has_video(self):
+        photo = make_asset(
+            ("resOriginal", 500, 2048, 1536, "public.heic"),
+            ("resOriginalVidCompl", 900, 1280, 720, "com.apple.quicktime-movie"),
+            uti="public.heic",
+        )
+        assert photo.item_type == "image"
+        assert photo.live_video["size"] == 900
+        assert photo.live_video["url"].endswith("resOriginalVidCompl")
+        assert photo.versions["original"]["size"] == 500
+
+    def test_movie_original_is_medium_video(self):
+        movie = make_asset(
+            ("resOriginal", 50, 640, 360, "public.jpeg"),
+            ("resVidMed", 7000, 1280, 720, "com.apple.quicktime-movie"),
+            ("resVidSmall", 3000, 640, 360, "com.apple.quicktime-movie"),
+            uti="com.apple.quicktime-movie",
+            filename="MVI_0001.MOV",
+        )
+        assert movie.item_type == "movie"
+        assert movie.versions["original"]["url"].endswith("resVidMed")
+        assert movie.size == 7000
+        assert movie.versions["video_small"]["size"] == 3000
+
+    def test_item_type_falls_back_to_the_extension_then_the_renditions(self):
+        assert make_asset(uti="x", filename="clip.mp4").item_type == "movie"
+        assert make_asset(uti="x", filename="shot.PNG").item_type == "image"
+        video = ("resVidMed", 1, None, None, None)
+        assert make_asset(video, uti="x", filename="mystery.bin").item_type == "movie"
+        assert (
+            make_asset(video, ("resOriginalVidCompl", 1, None, None, None), uti="x", filename="m.bin").item_type
+            == "image"
+        )
+        assert make_asset(uti="x", filename=None).item_type == "image"
+
+    def test_size_is_none_without_an_original(self):
+        assert make_asset().size is None
+        assert make_asset().versions == {}
+
+    def test_thumbnail_falls_back_to_the_smallest_jpeg(self):
+        photo = make_asset(
+            ("resOriginal", 1000, 2048, 1536, "public.jpeg"),
+            ("resJPEGLarge", 800, 1600, 1200, "public.jpeg"),
+            ("resJPEGMed", 300, 640, 480, "public.jpeg"),
+        )
+        assert photo.thumbnail_url.endswith("resJPEGMed")
+        assert make_asset(("resOriginal", 1000, 2048, 1536, "public.jpeg")).thumbnail_url is None
+
+    def test_download_uses_plain_get_with_stream(self):
+        service, session = make_service(ResponseMock({}))
+        master, asset = photo_pair(1)
+        photo = SharedAsset(service, master, asset)
+        response = photo.download(timeout=30)
+        assert response is not None
+        url, kwargs = session.calls[0]
+        assert url == "https://cvws.example.invalid/master-1/resOriginal"
+        assert kwargs == {"stream": True, "timeout": 30}
+
+    def test_download_of_a_missing_version_is_none(self):
+        service, session = make_service()
+        master, asset = photo_pair(1)
+        assert SharedAsset(service, master, asset).download("live_video") is None
+        assert session.calls == []
