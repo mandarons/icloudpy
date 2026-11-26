@@ -29,6 +29,7 @@ from icloudpy.services import (
     FindMyiPhoneServiceManager,
     PhotosService,
     RemindersService,
+    SharedStreamsService,
 )
 from icloudpy.utils import get_password_from_keyring
 
@@ -318,6 +319,7 @@ class ICloudPyService:
 
         self._drive = None
         self._photos = None
+        self._shared_albums = None
 
     def authenticate(self, force_refresh=False, service=None):
         """
@@ -855,6 +857,18 @@ class ICloudPyService:
                 require_finished_index=self.photos_require_finished_index,
             )
         return self._photos
+
+    @property
+    def shared_albums(self):
+        """Gets the 'Shared Albums' service."""
+        if not self._shared_albums:
+            service_root = self._get_webservice_url("sharedstreams")
+            self._shared_albums = SharedStreamsService(
+                service_root,
+                self.session,
+                {**self.params, "dsid": self.data["dsInfo"]["dsid"]},
+            )
+        return self._shared_albums
 
     @property
     def calendar(self):
