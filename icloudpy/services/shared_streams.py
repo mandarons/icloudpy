@@ -111,19 +111,31 @@ class SharedAlbum:
         if not self.token:
             raise ICloudPyAPIResponseException("Shared album has no location to list from")
         offset = 0
+        masters = {}
+        waiting = {}  # master recordName -> assets whose master has not arrived yet
+        unreadable = 0
         while True:
             # The limit is the end of the window, not its size: it grows with the offset.
             body = {"albumguid": self.guid, "offset": str(offset), "limit": str(offset + page_size)}
             self.host, data = self._service._post(self.host, self.token, "webgetassets", body)
-            records = data.get("records") or []
-            masters = {r["recordName"]: r for r in records if r.get("recordType") == "CPLMaster"}
+            records = data.get("records")
+            if not isinstance(records, list):
+                raise ICloudPyAPIResponseException("Shared album page came back without records")
+            masters.update({r["recordName"]: r for r in records if r.get("recordType") == "CPLMaster"})
             assets = [r for r in records if r.get("recordType") == "CPLAsset"]
             for record in assets:
                 reference = (record.get("fields") or {}).get("masterRef", {}).get("value")
-                master = masters.get(reference.get("recordName")) if isinstance(reference, dict) else None
-                if master:
-                    yield SharedAsset(self._service, master, record)
+                if isinstance(reference, dict) and reference.get("recordName"):
+                    waiting.setdefault(reference["recordName"], []).append(record)
+                else:
+                    unreadable += 1
+            # A pair can be split by a page boundary, so match against every master seen so far.
+            for name in [name for name in waiting if name in masters]:
+                for record in waiting.pop(name):
+                    yield SharedAsset(self._service, masters[name], record)
             if len(assets) < page_size:
+                if waiting or unreadable:
+                    raise ICloudPyAPIResponseException("Shared album listing has assets without their master")
                 return
             offset += page_size
 
@@ -313,13 +325,26 @@ class SharedStreamsService:
         }
         self.host = _host_label(urlparse(service_root).netloc) or DEFAULT_HOST
 
+    @staticmethod
+    def _json(response):
+        """The JSON object of an answer. An error status or anything else is never an empty result."""
+        if not response.ok:
+            raise ICloudPyAPIResponseException(response.reason, response.status_code)
+        try:
+            data = response.json()
+        except ValueError as err:
+            raise ICloudPyAPIResponseException("Shared albums answered with something other than JSON") from err
+        if not isinstance(data, dict):
+            raise ICloudPyAPIResponseException("Shared albums answered with an unexpected shape")
+        return data
+
     def _post(self, host, path_id, endpoint, body):
         """POST to a host, following 330 moves. Returns the host that answered and the JSON."""
         for _ in range(MAX_HOST_MOVES):
             url = f"https://{host}-sharedstreams.icloud.com/{path_id}/sharedstreams/{endpoint}"
             response = self.session.post(url, params=self.params, json=body, timeout=REQUEST_TIMEOUT)
             if response.status_code != HOST_MOVED_STATUS:
-                return host, response.json()
+                return host, self._json(response)
             moved = response.headers.get(HOST_HEADER)
             if not moved:
                 raise ICloudPyAPIResponseException("Shared albums host moved without saying where", HOST_MOVED_STATUS)
@@ -358,8 +383,10 @@ class SharedStreamsService:
     def changes(self, rootctag=None):
         """Lists the albums and what changed since ``rootctag``."""
         data = self.post(self.dsid, "getchanges", {"rootctag": rootctag})
+        if not isinstance(data.get("albums"), list):
+            raise ICloudPyAPIResponseException("Shared albums answered without an album list")
         return SharedChanges(
-            albums=[SharedAlbum(self, entry) for entry in data.get("albums") or [] if _is_album(entry)],
+            albums=[SharedAlbum(self, entry) for entry in data["albums"] if _is_album(entry)],
             rootctag=data.get("rootctag") or rootctag,
             changed_ids=_ids(data.get("albumstatechanges")) | _ids(data.get("sharinginfochanges")),
         )

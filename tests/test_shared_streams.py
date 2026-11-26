@@ -69,6 +69,18 @@ class SharedStreamsServiceTests(unittest.TestCase):
         assert url == f"https://p31-sharedstreams.icloud.com/{DSID}/sharedstreams/getchanges"
         assert kwargs["json"] == {"rootctag": None}
 
+    def test_changes_without_an_album_list_raises(self):
+        for body in ({}, {"albums": None}, {"albums": "x"}):
+            service, _ = make_service(ResponseMock(body))
+            with pytest.raises(ICloudPyAPIResponseException):
+                service.changes()
+
+    def test_changes_error_status_raises(self):
+        service, _ = make_service(ResponseMock({"albums": []}, status_code=403))
+        with pytest.raises(ICloudPyAPIResponseException) as caught:
+            service.changes()
+        assert caught.value.code == 403
+
     def test_changes_sends_the_cursor(self):
         service, session = make_service(ResponseMock({"albums": []}))
         changes = service.changes("ctag-root-0")
@@ -368,21 +380,66 @@ class SharedAssetListingTests(unittest.TestCase):
         assert len(session.calls) == 1
 
     def test_empty_album_makes_one_call(self):
-        album, session = make_album(ResponseMock({"albums": []}))
+        album, session = make_album(ResponseMock({"records": []}))
         assert list(album.assets()) == []
         assert len(session.calls) == 1
 
     def test_pairs_assets_with_masters(self):
-        orphan_master = [master_record("master-9", "IMG_0009.JPG")]
-        orphan_asset = [asset_record("asset-8", "master-missing")]
-        album, _ = make_album(records_response(photo_pair(1), orphan_master, orphan_asset, [{"recordType": "X"}]))
+        leftover_master = [master_record("master-9", "IMG_0009.JPG")]
+        album, _ = make_album(records_response(photo_pair(1), leftover_master, [{"recordType": "X"}]))
         assert [a.id for a in album.assets()] == ["master-1"]
 
-    def test_asset_without_a_usable_master_ref_is_skipped(self):
+    def test_pair_split_across_a_page_boundary_is_yielded(self):
+        first, second = photo_pair(1), photo_pair(2)
+        album, session = make_album(
+            records_response([first[0], first[1], second[1]]),
+            records_response([second[0]]),
+        )
+        assert [a.id for a in album.assets(page_size=2)] == ["master-1", "master-2"]
+        assert len(session.calls) == 2
+
+    def test_asset_whose_master_never_arrives_raises(self):
+        album, _ = make_album(records_response(photo_pair(1), [asset_record("asset-8", "master-missing")]))
+        pages = album.assets()
+        assert next(pages).id == "master-1"
+        with pytest.raises(ICloudPyAPIResponseException):
+            next(pages)
+
+    def test_asset_without_a_usable_master_ref_raises(self):
         bad = {"recordName": "asset-7", "recordType": "CPLAsset", "fields": {"masterRef": {"value": "oops"}}}
         none = {"recordName": "asset-6", "recordType": "CPLAsset", "fields": {}}
-        album, _ = make_album(records_response(photo_pair(1), [bad, none]))
-        assert [a.id for a in album.assets(page_size=5)] == ["master-1"]
+        for orphan in (bad, none):
+            album, _ = make_album(records_response(photo_pair(1), [orphan]))
+            with pytest.raises(ICloudPyAPIResponseException):
+                list(album.assets(page_size=5))
+
+    def test_error_status_with_a_json_body_raises(self):
+        album, _ = make_album(ResponseMock({"unexpected": True}, status_code=503))
+        with pytest.raises(ICloudPyAPIResponseException) as caught:
+            list(album.assets())
+        assert caught.value.code == 503
+
+    def test_an_empty_answer_on_a_later_page_raises(self):
+        album, _ = make_album(records_response(photo_pair(1), photo_pair(2)), ResponseMock({}))
+        pages = album.assets(page_size=2)
+        assert [next(pages).id, next(pages).id] == ["master-1", "master-2"]
+        with pytest.raises(ICloudPyAPIResponseException):
+            next(pages)
+
+    def test_an_answer_that_is_not_a_json_object_raises(self):
+        for response in (ResponseMock(["records"]), ResponseMock(None)):
+            album, _ = make_album(response)
+            with pytest.raises(ICloudPyAPIResponseException):
+                list(album.assets())
+
+    def test_an_answer_that_is_not_json_raises(self):
+        class NotJson(ResponseMock):
+            def json(self, **kwargs):
+                raise ValueError("no json")
+
+        album, _ = make_album(NotJson({}))
+        with pytest.raises(ICloudPyAPIResponseException):
+            list(album.assets())
 
     def test_page_error_raises(self):
         album, _ = make_album(
