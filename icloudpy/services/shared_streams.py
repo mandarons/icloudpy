@@ -1,5 +1,6 @@
 """Shared Streams (Shared Albums) service."""
 
+import base64
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -7,6 +8,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 from icloudpy.exceptions import ICloudPyAPIResponseException
+from icloudpy.services.photos import PhotoAsset
 
 LOGGER = logging.getLogger(__name__)
 
@@ -16,6 +18,7 @@ DEFAULT_HOST = "p108"
 REQUEST_TIMEOUT = 180
 MAX_HOST_MOVES = 3
 VIEW_BATCH_SIZE = 10
+ASSET_PAGE_SIZE = 500
 
 # Apple answers "this album lives on another host" with HTTP 330 and the new
 # host in this header. The 330 body is not JSON.
@@ -96,6 +99,30 @@ class SharedAlbum:
         self.name = None
         self.ctag = None
 
+    def assets(self, page_size=ASSET_PAGE_SIZE):
+        """Yields the album's assets, a page at a time.
+
+        Raises on any page error. A caller that has seen some assets must still treat the album as failed.
+        """
+        if not self.token:
+            raise ICloudPyAPIResponseException("Shared album has no location to list from")
+        offset = 0
+        while True:
+            # The limit is the end of the window, not its size: it grows with the offset.
+            body = {"albumguid": self.guid, "offset": str(offset), "limit": str(offset + page_size)}
+            self.host, data = self._service._post(self.host, self.token, "webgetassets", body)
+            records = data.get("records") or []
+            masters = {r["recordName"]: r for r in records if r.get("recordType") == "CPLMaster"}
+            assets = [r for r in records if r.get("recordType") == "CPLAsset"]
+            for record in assets:
+                reference = (record.get("fields") or {}).get("masterRef", {}).get("value")
+                master = masters.get(reference.get("recordName")) if isinstance(reference, dict) else None
+                if master:
+                    yield SharedAsset(self._service, master, record)
+            if len(assets) < page_size:
+                return
+            offset += page_size
+
     def _apply_view(self, entry):
         lowered = _lowered(entry)
         self.name = _first(lowered, *self.NAME_KEYS)
@@ -105,6 +132,156 @@ class SharedAlbum:
 
     def __repr__(self):
         return f"<{type(self).__name__}: guid={self.guid}>"
+
+
+class SharedAsset:
+    """A photo or video in a shared album, with the same surface as ``PhotoAsset``.
+
+    Apple stores shared-album photos at about 2048 px and videos at 720p, so these are not the
+    contributor's originals. Fields on both records come wrapped as ``{"value": ...}``.
+    """
+
+    # Rendition name -> field prefix, all on the master record. "original" is added in ``versions``.
+    VERSION_LOOKUP = {
+        "full": "resJPEGFull",
+        "large": "resJPEGLarge",
+        "medium": "resJPEGMed",
+        "thumb": "resJPEGThumb",
+        "video_medium": "resVidMed",
+        "video_small": "resVidSmall",
+        "live_video": "resOriginalVidCompl",
+    }
+    JPEG_VERSIONS = ("thumb", "medium", "large", "full")
+
+    def __init__(self, service, master_record, asset_record):
+        self._service = service
+        self._master_record = master_record
+        self._asset_record = asset_record
+        self._versions = None
+
+    def _master(self, key):
+        return self._master_record["fields"].get(key, {}).get("value")
+
+    def _asset(self, key):
+        return self._asset_record["fields"].get(key, {}).get("value")
+
+    @property
+    def id(self):
+        """Gets the id, which is the master record's name."""
+        return self._master_record["recordName"]
+
+    @property
+    def filename(self):
+        """Gets the file name, or None when Apple sent none or it cannot be decoded."""
+        encoded = self._master("filenameEnc")
+        if encoded is None:
+            return None
+        try:
+            return base64.b64decode(encoded).decode("utf-8")
+        except ValueError:
+            return None
+
+    @property
+    def created(self):
+        """Gets the capture time (UTC), or None when Apple sent none."""
+        taken = self._master("originalCreationDate")
+        return None if taken is None else datetime.fromtimestamp(taken / 1000.0, tz=UTC)
+
+    @property
+    def added_date(self):
+        """Gets the date it was added to the album (UTC), or None when Apple sent none."""
+        added = self._asset("addedDate")
+        return None if added is None else datetime.fromtimestamp(added / 1000.0, tz=UTC)
+
+    @property
+    def size(self):
+        """Gets the size of the original version, or None when there is none."""
+        original = self.versions.get("original")
+        return original["size"] if original else None
+
+    @property
+    def item_type(self):
+        """Returns 'image' or 'movie'.
+
+        Reads the Apple UTI, then the file extension, then which renditions exist: a medium video without
+        a Live Photo companion is a movie.
+        """
+        uti = self._master("itemType")
+        if uti in PhotoAsset.ITEM_TYPES:
+            return PhotoAsset.ITEM_TYPES[uti]
+        lower = (self.filename or "").lower()
+        if lower.endswith((".mov", ".mp4", ".m4v", ".avi", ".3gp")):
+            return "movie"
+        if lower.endswith((".heic", ".heif", ".png", ".jpg", ".jpeg", ".tif", ".tiff")):
+            return "image"
+        fields = self._master_record["fields"]
+        return "movie" if "resVidMedRes" in fields and "resOriginalVidComplRes" not in fields else "image"
+
+    def _version(self, prefix):
+        fields = self._master_record["fields"]
+        rendition = fields.get(f"{prefix}Res")
+        if not rendition:
+            return None
+        return {
+            "filename": self.filename,
+            "width": fields.get(f"{prefix}Width", {}).get("value"),
+            "height": fields.get(f"{prefix}Height", {}).get("value"),
+            "size": rendition["value"]["size"],
+            "url": rendition["value"]["downloadURL"],
+            "type": fields.get(f"{prefix}FileType", {}).get("value"),
+        }
+
+    @property
+    def versions(self):
+        """Gets the renditions Apple holds, by name.
+
+        ``original`` is the still's ``resOriginalRes``, or a movie's medium video, which is the best Apple keeps.
+        """
+        if self._versions is None:
+            self._versions = {}
+            original = "resVidMed" if self.item_type == "movie" else "resOriginal"
+            for name, prefix in {"original": original, **self.VERSION_LOOKUP}.items():
+                version = self._version(prefix)
+                if version:
+                    self._versions[name] = version
+        return self._versions
+
+    @property
+    def fingerprint(self):
+        """Gets Apple's fingerprint of the original, or None."""
+        return self._master("resOriginalFingerprint")
+
+    @property
+    def contributed_by(self):
+        """Gets the id of the person who added it to the album, or None."""
+        return self._asset("contributedBy")
+
+    @property
+    def position(self):
+        """Gets its position in the album, or None."""
+        return self._asset("assetPosition")
+
+    @property
+    def live_video(self):
+        """Gets the Live Photo's video version, or None for anything else."""
+        return self.versions.get("live_video")
+
+    @property
+    def thumbnail_url(self):
+        """Gets the thumbnail's URL, falling back to the smallest JPEG rendition, or None."""
+        jpegs = [self.versions[name] for name in self.JPEG_VERSIONS if name in self.versions]
+        if "thumb" in self.versions:
+            return self.versions["thumb"]["url"]
+        return min(jpegs, key=lambda version: version["size"])["url"] if jpegs else None
+
+    def download(self, version="original", **kwargs):
+        """Returns the file as a streamed response, or None when there is no such version."""
+        if version not in self.versions:
+            return None
+        return self._service.session.get(self.versions[version]["url"], stream=True, **kwargs)
+
+    def __repr__(self):
+        return f"<{type(self).__name__}: id={self.id}>"
 
 
 @dataclass
