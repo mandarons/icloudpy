@@ -207,6 +207,8 @@ class SharedAlbumDetailsTests(unittest.TestCase):
         assert self.album().created is None
         assert self.album(creationdate="not a date").created is None
         assert self.album(creationdate=True).created is None
+        assert self.album(creationdate=9e18).created is None, "out of range must not stop the listing"
+        assert self.album(creationdate=float("nan")).created is None
 
     def test_subscribed_album_carries_owner_first_name(self):
         album = self.album(firstname="Sam", lastname="Rivers", personid="20000000001", subscriptiondate=1700000000000)

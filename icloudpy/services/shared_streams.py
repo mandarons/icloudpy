@@ -59,7 +59,10 @@ def _first(lowered, *keys):
 
 
 def _to_datetime(value):
-    """A UTC datetime from epoch milliseconds, epoch seconds or ISO text. None when it is none of those."""
+    """A UTC datetime from epoch milliseconds, epoch seconds or ISO text. None when it is none of those.
+
+    A number out of range is None too: one album with a bad date must not stop the listing.
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, str):
@@ -73,7 +76,10 @@ def _to_datetime(value):
             return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     if isinstance(value, int | float):
         # Apple counts milliseconds; anything below 1e11 is too small to be one (year 1973).
-        return datetime.fromtimestamp(value / 1000.0 if value >= 1e11 else value, tz=UTC)
+        try:
+            return datetime.fromtimestamp(value / 1000.0 if value >= 1e11 else value, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
     return None
 
 
@@ -202,14 +208,12 @@ class SharedAsset:
     @property
     def created(self):
         """Gets the capture time (UTC), or None when Apple sent none."""
-        taken = self._master("originalCreationDate")
-        return None if taken is None else datetime.fromtimestamp(taken / 1000.0, tz=UTC)
+        return _to_datetime(self._master("originalCreationDate"))
 
     @property
     def added_date(self):
         """Gets the date it was added to the album (UTC), or None when Apple sent none."""
-        added = self._asset("addedDate")
-        return None if added is None else datetime.fromtimestamp(added / 1000.0, tz=UTC)
+        return _to_datetime(self._asset("addedDate"))
 
     @property
     def size(self):
