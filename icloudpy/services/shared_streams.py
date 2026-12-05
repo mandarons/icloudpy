@@ -78,7 +78,7 @@ def _to_datetime(value):
         # Apple counts milliseconds; anything below 1e11 is too small to be one (year 1973).
         try:
             return datetime.fromtimestamp(value / 1000.0 if value >= 1e11 else value, tz=UTC)
-        except (OverflowError, OSError, ValueError):
+        except OverflowError, OSError, ValueError:
             return None
     return None
 
