@@ -1,11 +1,13 @@
 """Authentication tests for base.py."""
 
+import json
 import logging
 import os
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import pytest
+from requests.exceptions import HTTPError
 
 from icloudpy.base import ICloudPyPasswordFilter
 from icloudpy.exceptions import (
@@ -106,6 +108,47 @@ class TestSRPAuthentication(TestCase):
         # Verify session_data has correct values
         assert service.session_data.get("session_token") is not None
         assert service.session_data.get("session_token") == VALID_TOKEN
+
+    def test_srp_init_transient_error_recovers(self):
+        """Refresh the challenge and headers once, then complete sign-in once."""
+        service = ICloudPyServiceMock(AUTHENTICATED_USER, VALID_PASSWORD)
+        post = service.session.post
+        starts = []
+
+        def respond(url, **kwargs):
+            if url.endswith("/signin/init"):
+                starts.append(kwargs)
+                if len(starts) == 1:
+                    service.session_data["scnt"] = "new-value"
+                    return ResponseMock({"serviceErrors": [{"code": "-900007"}]}, status_code=400)
+            return post(url, **kwargs)
+
+        with patch.object(service.session, "post", side_effect=respond) as send:
+            service.authenticate(force_refresh=True)
+        assert len(starts) == 2
+        assert starts[1]["headers"]["scnt"] == "new-value"
+        assert json.loads(starts[0]["data"])["a"] != json.loads(starts[1]["data"])["a"]
+        assert sum(call.args[0].endswith("/signin/complete") for call in send.call_args_list) == 1
+
+    def test_srp_init_retry_limits(self):
+        """Stop on a second refusal, another error, or a request to wait."""
+        service = ICloudPyServiceMock(AUTHENTICATED_USER, VALID_PASSWORD)
+        transient = {"serviceErrors": [{"code": "-900007"}]}
+        for status, body, headers, expected in (
+            (400, transient, {}, 2),
+            (400, transient, {"Retry-After": "30"}, 1),
+            (400, {"serviceErrors": [{"code": "-1"}]}, {}, 1),
+            (400, {}, {}, 1),
+            (400, [], {}, 1),
+            (401, transient, {}, 1),
+            (429, transient, {}, 1),
+        ):
+            with self.subTest(status=status, body=body, headers=headers):
+                response = ResponseMock(body, status_code=status, headers=headers)
+                with patch.object(service.session, "post", return_value=response) as send, pytest.raises(HTTPError):
+                    service.authenticate(force_refresh=True)
+                assert send.call_count == expected
+                assert all(call.args[0].endswith("/signin/init") for call in send.call_args_list)
 
     def test_srp_complete_invalid_credentials(self):
         """Test SRP complete with wrong password."""
@@ -474,6 +517,7 @@ class TestAuthHeaders(TestCase):
         assert "Content-Type" in headers
         assert "X-Apple-OAuth-Client-Id" in headers
         assert "X-Apple-Widget-Key" in headers
+        assert headers["X-Apple-Frame-Id"] == headers["X-Apple-OAuth-State"] == service.client_id
 
     def test_get_auth_headers_with_overrides(self):
         """Test _get_auth_headers with custom overrides."""
@@ -481,6 +525,7 @@ class TestAuthHeaders(TestCase):
         overrides = {"Custom-Header": "custom-value"}
         headers = service._get_auth_headers(overrides)
 
+        assert headers["X-Apple-Frame-Id"] == headers["X-Apple-OAuth-State"] == service.client_id
         assert "Custom-Header" in headers
         assert headers["Custom-Header"] == "custom-value"
 
