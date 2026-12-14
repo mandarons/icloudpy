@@ -475,6 +475,14 @@ class TestAuthHeaders(TestCase):
         assert "X-Apple-OAuth-Client-Id" in headers
         assert "X-Apple-Widget-Key" in headers
 
+    def test_get_auth_headers_carry_the_frame_id(self):
+        """Apple refuses signin/init with 503 without X-Apple-Frame-Id."""
+        service = ICloudPyServiceMock(AUTHENTICATED_USER, VALID_PASSWORD)
+        headers = service._get_auth_headers()
+
+        assert headers["X-Apple-Frame-Id"] == service.client_id
+        assert headers["X-Apple-Frame-Id"] == headers["X-Apple-OAuth-State"]
+
     def test_get_auth_headers_with_overrides(self):
         """Test _get_auth_headers with custom overrides."""
         service = ICloudPyServiceMock(AUTHENTICATED_USER, VALID_PASSWORD)
