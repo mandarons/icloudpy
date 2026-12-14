@@ -489,3 +489,37 @@ Opening a library raises `ICloudPyServiceNotActivatedException` until Apple repo
 ```
 
 Until a library reads `FINISHED`, its listings may be incomplete. Don't treat a photo missing from one as deleted. The option is read when `api.photos` is first opened, so set it when you create the service. Each `indexing_state` is what Apple reported at that moment and isn't refreshed; create a new service to check again.
+
+## Shared Albums
+
+Shared Albums (the ones you create or subscribe to in Photos, separate from the Photo Library) are available through the `shared_albums` property. `changes()` lists every album; `views()` fills in their names:
+
+```python
+>>> service = api.shared_albums
+>>> found = service.changes()
+>>> service.views(found.albums)
+>>> [(album.name, album.owned) for album in found.albums]
+[('Holiday 2025', True), ('Family', False)]
+```
+
+`owned` is `False` for an album someone else shares with you, and `owner_first_name` says who. Each album's photos and videos come from `assets()`, a page at a time. They work like a `PhotoAsset`:
+
+```python
+>>> album = found.albums[0]
+>>> for asset in album.assets():
+        print(asset, asset.filename)
+<SharedAsset: id=AYhd9Yr0RxNk8pkh0lS5ZgWz1ZqC> IMG_0412.HEIC
+>>> download = asset.download()
+>>> with open(asset.filename, 'wb') as opened_file:
+        opened_file.write(download.raw.read())
+```
+
+If a page of an album fails, `assets()` raises, so a half-read album is never mistaken for one that lost its photos. Treat the album as unread.
+
+To see what changed since a previous call, save `found.rootctag` and pass it back. `changed_ids` holds the albums that changed, and an album whose `ctag` differs from the one you saved needs listing again:
+
+```python
+>>> later = service.changes(found.rootctag)
+>>> later.changed_ids
+{'B2F0...'}
+```

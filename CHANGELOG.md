@@ -4,6 +4,19 @@ All notable changes to iCloudPy are documented here. Release notes for every
 release, including older ones, are on the
 [GitHub Releases page](https://github.com/mandarons/icloudpy/releases).
 
+## [Unreleased]
+
+### Added
+
+- Shared Albums: `api.shared_albums` lists the Shared Albums the account owns or
+  subscribes to, and the photos and videos in each. `changes()` returns the
+  albums with what changed since a saved `rootctag`, `views()` fills in each
+  album's name and change tag, and `SharedAlbum.assets()` yields `SharedAsset`
+  objects with the same `filename`, `versions` and `download()` as `PhotoAsset`.
+  A page that fails raises rather than reading as an empty album. Accounts
+  without the service raise `ICloudPyServiceNotActivatedException`, as the other
+  services do ([#230](https://github.com/mandarons/icloudpy/pull/230)).
+
 ## [0.12.0] - 2026-10-25
 
 ### Added
