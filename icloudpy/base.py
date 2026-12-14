@@ -44,6 +44,23 @@ HEADER_DATA = {
 }
 
 
+def _retry_srp_init(response):
+    """Match only the transient Apple sign-in error observed in icloudpd #1530."""
+    if response.status_code != 400 or "Retry-After" in response.headers:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    errors = body.get("serviceErrors") if isinstance(body, dict) else None
+    return (
+        isinstance(errors, list)
+        and len(errors) == 1
+        and isinstance(errors[0], dict)
+        and str(errors[0].get("code")) == "-900007"
+    )
+
+
 class ICloudPyPasswordFilter(logging.Filter):
     """Password log hider."""
 
@@ -357,14 +374,6 @@ class ICloudPyService:
         if not login_successful:
             LOGGER.debug("Authenticating as %s", self.user["accountName"])
 
-            headers = self._get_auth_headers()
-
-            if self.session_data.get("scnt"):
-                headers["scnt"] = self.session_data.get("scnt")
-
-            if self.session_data.get("session_id"):
-                headers["X-Apple-ID-Session-Id"] = self.session_data.get("session_id")
-
             class SrpPassword:
                 def __init__(self, password: str):
                     self.password = password
@@ -394,31 +403,44 @@ class ICloudPyService:
             srp_password = SrpPassword(self.user["password"])
             srp.rfc5054_enable()
             srp.no_username_in_x()
-            usr = srp.User(
-                self.user["accountName"],
-                srp_password,
-                hash_alg=srp.SHA256,
-                ng_type=srp.NG_2048,
-            )
+            # A second init needs a fresh SRP challenge and the updated session headers.
+            for attempt in range(2):
+                headers = self._get_auth_headers()
 
-            uname, a_bytes = usr.start_authentication()
+                if self.session_data.get("scnt"):
+                    headers["scnt"] = self.session_data.get("scnt")
 
-            data = {
-                "a": base64.b64encode(a_bytes).decode(),
-                "accountName": uname,
-                "protocols": ["s2k", "s2k_fo"],
-            }
+                if self.session_data.get("session_id"):
+                    headers["X-Apple-ID-Session-Id"] = self.session_data.get("session_id")
 
-            try:
-                response = self.session.post(
-                    f"{self.auth_endpoint}/signin/init",
-                    data=json.dumps(data),
-                    headers=headers,
+                usr = srp.User(
+                    self.user["accountName"],
+                    srp_password,
+                    hash_alg=srp.SHA256,
+                    ng_type=srp.NG_2048,
                 )
-                response.raise_for_status()
-            except ICloudPyAPIResponseException as error:
-                msg = "Failed to initiate srp authentication."
-                raise ICloudPyFailedLoginException(msg, error) from error
+
+                uname, a_bytes = usr.start_authentication()
+
+                data = {
+                    "a": base64.b64encode(a_bytes).decode(),
+                    "accountName": uname,
+                    "protocols": ["s2k", "s2k_fo"],
+                }
+
+                try:
+                    response = self.session.post(
+                        f"{self.auth_endpoint}/signin/init",
+                        data=json.dumps(data),
+                        headers=headers,
+                    )
+                    if attempt == 0 and _retry_srp_init(response):
+                        continue
+                    response.raise_for_status()
+                    break
+                except ICloudPyAPIResponseException as error:
+                    msg = "Failed to initiate srp authentication."
+                    raise ICloudPyFailedLoginException(msg, error) from error
 
             body = response.json()
 
@@ -521,6 +543,7 @@ class ICloudPyService:
             "X-Apple-OAuth-Response-Mode": "web_message",
             "X-Apple-OAuth-Response-Type": "code",
             "X-Apple-OAuth-State": self.client_id,
+            "X-Apple-Frame-Id": self.client_id,
             "X-Apple-Widget-Key": "d39ba9916b7251055b22c7f910e2ea796ee65e98b2ddecea8f5dde8d9d1a815d",
         }
         if overrides:
