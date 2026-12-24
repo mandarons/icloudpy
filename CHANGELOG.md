@@ -6,6 +6,13 @@ release, including older ones, are on the
 
 ## [Unreleased]
 
+### Fixed
+
+- Signing in works again. Since December 2026 Apple answers the first sign-in
+  step (`signin/init`) with "503 Service Temporarily Unavailable" unless the
+  request carries an `X-Apple-Frame-Id` header. The auth headers now send it,
+  set to the same value as `X-Apple-OAuth-State`.
+
 ### Added
 
 - Shared Albums: `api.shared_albums` lists the Shared Albums the account owns or
