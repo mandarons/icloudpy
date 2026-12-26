@@ -12,9 +12,18 @@ import sys
 from click import confirm
 
 from icloudpy import ICloudPyService, utils
-from icloudpy.exceptions import ICloudPyFailedLoginException
+from icloudpy.exceptions import ICloudPyAPIResponseException, ICloudPyFailedLoginException
 
 DEVICE_ERROR = "Please use the --device switch to indicate which device to use."
+
+
+def _service_error(error):
+    """Return the API error when it is an HTTP service failure."""
+    cause = error.__cause__
+    if isinstance(cause, ICloudPyAPIResponseException) and isinstance(cause.code, int):
+        if cause.code == 429 or 500 <= cause.code < 600:
+            return cause
+    return None
 
 
 def create_pickled_data(idevice, filename):
@@ -284,6 +293,10 @@ def main(args=None):
                 print("")
             break
         except ICloudPyFailedLoginException as error:
+            service_error = _service_error(error)
+            if service_error is not None:
+                raise service_error from error
+
             # If they have a stored password; we just used it and
             # it did not work; let's delete it if there is one.
             if utils.password_exists_in_keyring(username):
