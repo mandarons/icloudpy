@@ -435,6 +435,10 @@ class ICloudPyService:
                         headers=headers,
                     )
                     if attempt == 0 and _retry_srp_init(response):
+                        LOGGER.debug(
+                            "Retrying SRP initialization after HTTP %s error -900007",
+                            response.status_code,
+                        )
                         continue
                     response.raise_for_status()
                     break
