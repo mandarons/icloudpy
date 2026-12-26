@@ -84,6 +84,7 @@ class ICloudPySession(Session):
         Session.__init__(self)
 
     def request(self, method, url, **kwargs):  # pylint: disable=arguments-differ
+        raw_download = kwargs.pop("_raw_download", False)
         # Charge logging to the right service endpoint
         callee = inspect.stack()[2]
         module = inspect.getmodule(callee[0])
@@ -96,6 +97,11 @@ class ICloudPySession(Session):
         has_retried = kwargs.get("retried")
         kwargs.pop("retried", None)
         response = super().request(method, url, **kwargs)
+
+        # A JSON document is file content, even when it contains API error keys.
+        if raw_download:
+            response.raise_for_status()
+            return response
 
         content_type = response.headers.get("Content-Type", "").split(";")[0]
         json_mimetypes = ["application/json", "text/json"]

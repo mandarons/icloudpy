@@ -3,9 +3,12 @@
 import http.cookiejar as cookielib
 import io
 from unittest import TestCase
+from unittest.mock import patch
 
 import pytest
+from requests import HTTPError, Response
 
+from icloudpy.base import ICloudPySession
 from icloudpy.exceptions import ICloudPyAPIResponseException
 from icloudpy.services.drive import DriveNode, RecentDocs
 
@@ -22,6 +25,36 @@ class DriveServiceTest(TestCase):
     def setUp(self):
         """Set up test."""
         self.service = ICloudPyServiceMock(AUTHENTICATED_USER, VALID_PASSWORD, None, True, CLIENT_ID)
+
+    def test_json_file_is_not_an_api_error(self):
+        """Only the lookup is an API response. A JSON file can contain an error field."""
+        lookup = ResponseMock(
+            {"data_token": {"url": "https://example.test/file"}}, headers={"Content-Type": "application/json"}
+        )
+        payload = b'{"error":"example"}'
+        file = Response()
+        file.headers["Content-Type"] = "application/json"
+        file.status_code = 200
+        file.raw = io.BytesIO(payload)
+        file.url = "https://example.test/file"
+        drive = self.service.drive
+        drive.session = ICloudPySession(self.service)
+        drive.session.cookies = self.service.session.cookies
+        with patch("requests.Session.request", side_effect=[lookup, file]):
+            result = drive.get_file("test_id", stream=True)
+        assert result.raw.read() == payload
+
+    def test_file_download_rejects_http_errors(self):
+        """A failed transfer must not be saved as file contents."""
+        lookup = ResponseMock({"data_token": {"url": "https://example.test/file"}})
+        error = Response()
+        error.status_code = 403
+        error.url = "https://example.test/file"
+        drive = self.service.drive
+        drive.session = ICloudPySession(self.service)
+        drive.session.cookies = self.service.session.cookies
+        with patch("requests.Session.request", side_effect=[lookup, error]), pytest.raises(HTTPError, match="403"):
+            drive.get_file("test_id", stream=True)
 
     def test_root(self):
         """Test the root folder."""
