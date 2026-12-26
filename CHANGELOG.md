@@ -25,6 +25,10 @@ release, including older ones, are on the
   updated session headers. This addresses the HTTP 503 and
   `RuntimeError: Bad username or password` failures during sign-in
   ([#231](https://github.com/mandarons/icloudpy/pull/231)).
+- CLI: a service-side sign-in failure such as HTTP 503 is reported with its
+  service error and HTTP status instead of `Bad username or password`, and the
+  stored keyring password is left untouched
+  ([#235](https://github.com/mandarons/icloudpy/issues/235)).
 
 ## [0.12.0] - 2026-10-25
 
