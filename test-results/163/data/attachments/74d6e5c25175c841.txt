@@ -1,0 +1,7 @@
+SUBPASSED(status=400, body={'serviceErrors': [{'code': '-900007'}]}, headers={}) [  2%]
+tests/test_auth.py::TestSRPAuthentication::test_srp_init_retry_limits SUBPASSED(status=400, body={'serviceErrors': [{'code': '-900007'}]}, headers={'Retry-After': '30'}) [  2%]
+tests/test_auth.py::TestSRPAuthentication::test_srp_init_retry_limits SUBPASSED(status=400, body={'serviceErrors': [{'code': '-1'}]}, headers={}) [  2%]
+tests/test_auth.py::TestSRPAuthentication::test_srp_init_retry_limits SUBPASSED(status=400, body={}, headers={}) [  2%]
+tests/test_auth.py::TestSRPAuthentication::test_srp_init_retry_limits SUBPASSED(status=400, body=[], headers={}) [  2%]
+tests/test_auth.py::TestSRPAuthentication::test_srp_init_retry_limits SUBPASSED(status=401, body={'serviceErrors': [{'code': '-900007'}]}, headers={}) [  2%]
+tests/test_auth.py::TestSRPAuthentication::test_srp_init_retry_limits SUBPASSED(status=429, body={'serviceErrors': [{'code': '-900007'}]}, headers={}) [  2%]
