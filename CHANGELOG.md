@@ -17,6 +17,15 @@ release, including older ones, are on the
   without the service raise `ICloudPyServiceNotActivatedException`, as the other
   services do ([#230](https://github.com/mandarons/icloudpy/pull/230)).
 
+### Fixed
+
+- Sign-in: send the `X-Apple-Frame-Id` header, matching `X-Apple-OAuth-State`,
+  and retry the initial SRP request once when Apple responds with HTTP 400 and
+  service error `-900007` (without `Retry-After`), using a fresh challenge and
+  updated session headers. This addresses the HTTP 503 and
+  `RuntimeError: Bad username or password` failures during sign-in
+  ([#231](https://github.com/mandarons/icloudpy/pull/231)).
+
 ## [0.12.0] - 2026-10-25
 
 ### Added

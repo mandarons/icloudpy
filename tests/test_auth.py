@@ -150,6 +150,20 @@ class TestSRPAuthentication(TestCase):
                 assert send.call_count == expected
                 assert all(call.args[0].endswith("/signin/init") for call in send.call_args_list)
 
+    def test_srp_init_unparseable_error_body_not_retried(self):
+        """Do not retry when the error response body is not valid JSON."""
+
+        class NotJson(ResponseMock):
+            def json(self, **kwargs):
+                raise ValueError("no json")
+
+        service = ICloudPyServiceMock(AUTHENTICATED_USER, VALID_PASSWORD)
+        response = NotJson({}, status_code=400)
+        with patch.object(service.session, "post", return_value=response) as send, pytest.raises(HTTPError):
+            service.authenticate(force_refresh=True)
+        assert send.call_count == 1
+        assert send.call_args.args[0].endswith("/signin/init")
+
     def test_srp_complete_invalid_credentials(self):
         """Test SRP complete with wrong password."""
         with pytest.raises(ICloudPyFailedLoginException):
