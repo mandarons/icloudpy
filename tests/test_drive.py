@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import pytest
-from requests import HTTPError, Response
+from requests import Response
 
 from icloudpy.base import ICloudPySession
 from icloudpy.exceptions import ICloudPyAPIResponseException
@@ -45,16 +45,60 @@ class DriveServiceTest(TestCase):
         assert result.raw.read() == payload
 
     def test_file_download_rejects_http_errors(self):
-        """A failed transfer must not be saved as file contents."""
+        """A failed transfer keeps the library exception and Apple's error detail."""
         lookup = ResponseMock({"data_token": {"url": "https://example.test/file"}})
-        error = Response()
-        error.status_code = 403
+        error = ResponseMock(
+            {"errorMessage": "Forbidden", "errorCode": "ACCESS_DENIED"},
+            status_code=403,
+            headers={"Content-Type": "application/json"},
+        )
         error.url = "https://example.test/file"
         drive = self.service.drive
         drive.session = ICloudPySession(self.service)
         drive.session.cookies = self.service.session.cookies
-        with patch("requests.Session.request", side_effect=[lookup, error]), pytest.raises(HTTPError, match="403"):
+        with (
+            patch("requests.Session.request", side_effect=[lookup, error]),
+            pytest.raises(ICloudPyAPIResponseException, match="ACCESS_DENIED") as exc_info,
+        ):
             drive.get_file("test_id", stream=True)
+        assert "Forbidden" in str(exc_info.value)
+
+    def test_file_download_retries_transient_error(self):
+        """A transient data-token error is retried and the raw flag survives the retry."""
+        lookup = ResponseMock({"data_token": {"url": "https://example.test/file"}})
+        transient = ResponseMock({}, status_code=500, headers={"Content-Type": "application/json"})
+        transient.url = "https://example.test/file"
+        payload = b'{"error":"example"}'
+        file = Response()
+        file.headers["Content-Type"] = "application/json"
+        file.status_code = 200
+        file.raw = io.BytesIO(payload)
+        file.url = "https://example.test/file"
+        drive = self.service.drive
+        drive.session = ICloudPySession(self.service)
+        drive.session.cookies = self.service.session.cookies
+        with patch("requests.Session.request", side_effect=[lookup, transient, file]) as mocked:
+            result = drive.get_file("test_id", stream=True)
+        assert mocked.call_count == 3
+        assert result.raw.read() == payload
+
+    def test_file_download_records_session_headers(self):
+        """A data-token download still persists session headers and cookies."""
+        lookup = ResponseMock({"data_token": {"url": "https://example.test/file"}})
+        payload = b'{"error":"example"}'
+        file = Response()
+        file.headers["Content-Type"] = "application/json"
+        file.headers["X-Apple-Session-Token"] = "download-session-token"
+        file.status_code = 200
+        file.raw = io.BytesIO(payload)
+        file.url = "https://example.test/file"
+        drive = self.service.drive
+        drive.session = ICloudPySession(self.service)
+        drive.session.cookies = self.service.session.cookies
+        with patch("requests.Session.request", side_effect=[lookup, file]):
+            result = drive.get_file("test_id", stream=True)
+        assert result.raw.read() == payload
+        assert self.service.session_data["session_token"] == "download-session-token"
 
     def test_root(self):
         """Test the root folder."""

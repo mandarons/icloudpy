@@ -4,6 +4,17 @@ All notable changes to iCloudPy are documented here. Release notes for every
 release, including older ones, are on the
 [GitHub Releases page](https://github.com/mandarons/icloudpy/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- Drive: downloading a file whose contents are JSON (for example, a document
+  containing `error` or `reason` fields) returns the file instead of raising
+  `ICloudPyAPIResponseException`, and streamed downloads no longer consume the
+  response body before the caller reads it. Failed data-token transfers keep
+  the session's retry behaviour and the library's exception type with Apple's
+  error detail ([#238](https://github.com/mandarons/icloudpy/pull/238)).
+
 ## [0.13.0] - 2026-12-29
 
 ### Added

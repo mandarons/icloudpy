@@ -98,11 +98,6 @@ class ICloudPySession(Session):
         kwargs.pop("retried", None)
         response = super().request(method, url, **kwargs)
 
-        # A JSON document is file content, even when it contains API error keys.
-        if raw_download:
-            response.raise_for_status()
-            return response
-
         content_type = response.headers.get("Content-Type", "").split(";")[0]
         json_mimetypes = ["application/json", "text/json"]
 
@@ -134,6 +129,7 @@ class ICloudPySession(Session):
                     except ICloudPyAPIResponseException:
                         LOGGER.debug("Re-authentication failed")
                     kwargs["retried"] = True
+                    kwargs["_raw_download"] = raw_download
                     return self.request(method, url, **kwargs)
             except Exception:
                 pass
@@ -146,9 +142,16 @@ class ICloudPySession(Session):
                 )
                 request_logger.debug(api_error)
                 kwargs["retried"] = True
+                kwargs["_raw_download"] = raw_download
                 return self.request(method, url, **kwargs)
 
             self._raise_error(response.status_code, response.reason)
+
+        # A JSON document is file content, even when it contains API error keys.
+        # Return successful downloads untouched; failures were handled above and
+        # keep the session's retry behaviour and exception types.
+        if raw_download and response.ok:
+            return response
 
         if content_type not in json_mimetypes:
             return response
