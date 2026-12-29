@@ -502,7 +502,7 @@ Shared Albums (the ones you create or subscribe to in Photos, separate from the 
 [('Holiday 2025', True), ('Family', False)]
 ```
 
-`owned` is `False` for an album someone else shares with you, and `owner_first_name` says who. Each album's photos and videos come from `assets()`, a page at a time. They work like a `PhotoAsset`:
+`owned` is `False` for an album someone else shares with you, and `owner_first_name` says who. Each album's photos and videos come from `assets()`, a page at a time (500 per page by default). They work like a `PhotoAsset`:
 
 ```python
 >>> album = found.albums[0]
