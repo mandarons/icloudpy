@@ -28,7 +28,8 @@ release, including older ones, are on the
 - CLI: a service-side sign-in failure such as HTTP 503 is reported with its
   service error and HTTP status instead of `Bad username or password`, and the
   stored keyring password is left untouched
-  ([#235](https://github.com/mandarons/icloudpy/issues/235)).
+  ([#235](https://github.com/mandarons/icloudpy/issues/235),
+  [#237](https://github.com/mandarons/icloudpy/pull/237)).
 
 ## [0.12.0] - 2026-10-25
 
