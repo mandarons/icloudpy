@@ -108,14 +108,18 @@ class ICloudPyWebSessionIncompleteException(ICloudPyPCSRequiredException):
     """
 
 
-class ICloudPyPCSAppNameMismatchException(ICloudPyException):
-    """``requestPCS`` reported success but the expected cookie was not set.
+class ICloudPyPCSConnectionException(ICloudPyPCSRequiredException):
+    """Apple's PCS endpoint could not be reached (connection error or timeout)."""
+
+
+class ICloudPyPCSAppNameMismatchException(ICloudPyPCSRequiredException):
+    """``requestPCS`` reported success but no expected cookie was set.
 
     Almost always a wrong ``appName``: Apple answers ``status: success`` and
     simply does not issue the cookie.
     """
 
-    def __init__(self, reason, *, expected=(), missing=()):
+    def __init__(self, reason, code=None, *, expected=(), missing=(), service=None, app_name=None):
         self.expected = tuple(expected)
         self.missing = tuple(missing)
-        super().__init__(reason)
+        super().__init__(reason, code, service=service, app_name=app_name)

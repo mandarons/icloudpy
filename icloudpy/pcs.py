@@ -57,6 +57,7 @@ import requests
 from icloudpy import session_store
 from icloudpy.exceptions import (
     ICloudPyPCSAppNameMismatchException,
+    ICloudPyPCSConnectionException,
     ICloudPyPCSRequiredException,
     ICloudPyPCSTimeoutException,
     ICloudPyWebAccessDisabledException,
@@ -86,6 +87,16 @@ CLIENT_MASTERING_NUMBER = "2522B2"
 #: tags every call in one acquisition attempt with a shared ``workflowUuid``.
 PCS_CONTENT_TYPE = "text/plain;charset=UTF-8"
 
+#: The browser fingerprint the working implementations (icloudpd and the
+#: icloud.com web client) send. ``requests`` advertises ``python-requests`` by
+#: default, and the PCS endpoints validate the client context; icloudpd's
+#: field-tested flow sets this header on every request.
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/138.0.0.0 Safari/537.36"
+)
+
 #: ``requestPCS`` answers with one of these while the trusted device has not
 #: finished uploading the keys. They mean "not ready", not "failed".
 PENDING_MESSAGES = (
@@ -93,8 +104,8 @@ PENDING_MESSAGES = (
     "Cookies not available yet on server.",
 )
 
-DEFAULT_INTERVAL_SEC = 5.0
-DEFAULT_TIMEOUT_SEC = 100.0
+DEFAULT_INTERVAL_SEC = 3.0
+DEFAULT_TIMEOUT_SEC = 120.0
 HTTP_TIMEOUT_SEC = 30.0
 
 ALREADY_PRESENT = "already_present"
@@ -184,8 +195,15 @@ class PCSResult:
     adp: ADP = ADP.UNDETERMINED
 
 
-def _target(service: str) -> PCSTarget:
-    """Resolve a service key, rejecting unknown ones loudly."""
+def _target(service: str | PCSTarget) -> PCSTarget:
+    """Resolve a service key, or accept an explicit target.
+
+    ``str`` keys must be one of :data:`TARGETS`. A :class:`PCSTarget` lets a
+    caller describe any other PCS-protected service (for example Notes or
+    Reminders) without mutating the shared table.
+    """
+    if isinstance(service, PCSTarget):
+        return service
     try:
         return TARGETS[str(service)]
     except KeyError:
@@ -208,7 +226,7 @@ def _consent_expiry(value: Any) -> datetime | None:
         return None
 
 
-def pcs_required(api, service: str) -> bool:
+def pcs_required(api, service: str | PCSTarget) -> bool:
     """Whether ``webservices.<key>.pcsRequired`` asks for a PCS cookie.
 
     This is a *local* read of the account data already in hand -- no request.
@@ -230,6 +248,10 @@ def _new_session(api) -> requests.Session:
     session = requests.Session()
     session.cookies = api.session.cookies
     session.headers.update(dict(api.session.headers))
+    # icloudpy's session sets only Origin/Referer, so requests would send its
+    # own ``python-requests`` UA. The working icloudpd flow sends a browser UA
+    # on every request; do the same for PCS calls.
+    session.headers["User-Agent"] = USER_AGENT
     session.verify = getattr(api.session, "verify", True)
     return session
 
@@ -289,6 +311,9 @@ def _post(
     *,
     method: str = "POST",
     workflow: str | None = None,
+    http_timeout: float = HTTP_TIMEOUT_SEC,
+    service: str | None = None,
+    app_name: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """One HTTP request to a PCS endpoint, with no retry and no rewriting.
 
@@ -298,36 +323,70 @@ def _post(
     empty body, which reads as a refusal rather than as a malformed request.
 
     The cookie jar is saved afterwards because Apple sets the PCS cookies on
-    the ``requestPCS`` response itself.
+    the ``requestPCS`` response itself. A network failure is translated into
+    :class:`ICloudPyPCSConnectionException` so callers never have to catch a
+    raw ``requests`` exception for a PCS operation.
     """
     session = _new_session(api)
     url = f"{api.setup_endpoint}{path}"
     sent: dict[str, Any] | None = None
-    if method == "GET":
-        response = session.get(url, params=_params(api), timeout=HTTP_TIMEOUT_SEC)
-    else:
-        sent = {"workflowUuid": workflow or _new_workflow(), **(body or {})}
-        response = session.post(
-            url,
-            params=_params(api),
-            data=json.dumps(sent),
-            headers={"Content-Type": PCS_CONTENT_TYPE},
-            timeout=HTTP_TIMEOUT_SEC,
-        )
+    try:
+        if method == "GET":
+            response = session.get(url, params=_params(api), timeout=http_timeout)
+        else:
+            sent = {"workflowUuid": workflow or _new_workflow(), **(body or {})}
+            response = session.post(
+                url,
+                params=_params(api),
+                data=json.dumps(sent),
+                headers={"Content-Type": PCS_CONTENT_TYPE},
+                timeout=http_timeout,
+            )
+    except requests.RequestException as error:
+        LOGGER.debug("PCS request %s failed: %s", _shape(api, method, path, sent), type(error).__name__)
+        raise ICloudPyPCSConnectionException(
+            f"Could not reach Apple's PCS endpoint {path}: {type(error).__name__}. "
+            f"Request shape: {_shape(api, method, path, sent)}",
+            service=service,
+            app_name=app_name,
+        ) from error
     LOGGER.debug("PCS request %s -> HTTP %s", _shape(api, method, path, sent), response.status_code)
     payload = _json_payload(response)
     session_store.save_cookies(api)
     return response.status_code, payload
 
 
-def web_access_state(api, service: str, *, workflow: str | None = None) -> WebAccessState:
+def web_access_state(
+    api,
+    service: str | PCSTarget,
+    *,
+    workflow: str | None = None,
+    http_timeout: float = HTTP_TIMEOUT_SEC,
+) -> WebAccessState:
     """Ask Apple for the account's web-access state. Read-only."""
     target = _target(service)
-    status, payload = _post(api, REQUEST_WEB_ACCESS_STATE, workflow=workflow)
-    if not payload and status >= 400:
+    status, payload = _post(
+        api,
+        REQUEST_WEB_ACCESS_STATE,
+        workflow=workflow,
+        http_timeout=http_timeout,
+        service=target.key,
+        app_name=target.app_name,
+    )
+    state_keys = ("isWebAccessAllowed", "isDeviceConsentedForPCS", "isICDRSDisabled")
+    if not any(key in payload for key in state_keys) and (status >= 400 or payload.get("status") == "failure"):
+        message = str(payload.get("message") or "")
+        detail = f" {message}." if message else ""
+        shape = _shape(api, "POST", REQUEST_WEB_ACCESS_STATE, {"workflowUuid": None})
+        reason = f"Apple refused the web-access check with HTTP {status}.{detail} Request shape: {shape}"
+        if status in (401, 421):
+            raise ICloudPyWebSessionIncompleteException(
+                reason,
+                service=target.key,
+                app_name=target.app_name,
+            )
         raise ICloudPyPCSRequiredException(
-            f"Apple refused the web-access check with HTTP {status}. "
-            f"Request shape: {_shape(api, 'POST', REQUEST_WEB_ACCESS_STATE, {'workflowUuid': None})}",
+            reason,
             status,
             service=target.key,
             app_name=target.app_name,
@@ -340,11 +399,33 @@ def web_access_state(api, service: str, *, workflow: str | None = None) -> WebAc
     )
 
 
-def request_device_consent(api, service: str, *, workflow: str | None = None) -> bool:
-    """Ask Apple to push the approval prompt. Returns whether it was sent."""
+def request_device_consent(
+    api,
+    service: str | PCSTarget,
+    *,
+    workflow: str | None = None,
+    http_timeout: float = HTTP_TIMEOUT_SEC,
+) -> bool:
+    """Ask Apple to push the approval prompt. Returns whether it was sent.
+
+    Apple's answer has been observed without ``isDeviceConsentNotificationSent``
+    (icloudpd treats any accepted call as sent), so only an explicit ``False``
+    or an error response counts as not sent.
+    """
     target = _target(service)
-    _, payload = _post(api, ENABLE_DEVICE_CONSENT, workflow=workflow)
-    sent = bool(payload.get("isDeviceConsentNotificationSent"))
+    status, payload = _post(
+        api,
+        ENABLE_DEVICE_CONSENT,
+        workflow=workflow,
+        http_timeout=http_timeout,
+        service=target.key,
+        app_name=target.app_name,
+    )
+    sent = (
+        status < 400
+        and payload.get("status") != "failure"
+        and payload.get("isDeviceConsentNotificationSent") is not False
+    )
     LOGGER.info("PCS: approval prompt for %s requested (sent=%s)", target.key, sent)
     return sent
 
@@ -448,15 +529,35 @@ def _classify(status: int, payload: dict[str, Any]) -> str:
 
 
 def _acquired(api, target: PCSTarget, adp: ADP = ADP.UNDETERMINED) -> PCSResult:
-    """Build the success result, proving the cookies actually arrived."""
+    """Build the success result, confirming Apple actually set cookies.
+
+    A wrong ``appName`` answers ``status: success`` and sets no cookie at all,
+    so zero expected cookies is still treated as a mismatch. A partial set is
+    possible depending on the account/service; like icloudpd, proceed with a
+    warning rather than failing a working acquisition.
+    """
     present, missing = _held(api, target)
-    if missing:
+    if not present:
         raise ICloudPyPCSAppNameMismatchException(
-            f"Apple reported success for '{target.app_name}' but did not set {', '.join(missing)}.",
+            f"Apple reported success for '{target.app_name}' but did not set any of {', '.join(target.cookies)}.",
             expected=target.cookies,
             missing=missing,
+            service=target.key,
+            app_name=target.app_name,
         )
-    return PCSResult(service=target.key, status=ACQUIRED, cookies_present=present, adp=adp)
+    if missing:
+        LOGGER.warning(
+            "PCS: Apple reported success for '%s' but did not set %s; continuing.",
+            target.app_name,
+            ", ".join(missing),
+        )
+    return PCSResult(
+        service=target.key,
+        status=ACQUIRED,
+        cookies_present=present,
+        cookies_missing=missing,
+        adp=adp,
+    )
 
 
 def _raise_for(
@@ -505,16 +606,35 @@ def _pcs_body(target: PCSTarget, derived: bool) -> dict[str, Any]:
     }
 
 
-def _request_pcs(api, target: PCSTarget, *, derived: bool, workflow: str | None = None) -> tuple[int, dict[str, Any]]:
+def _request_pcs(
+    api,
+    target: PCSTarget,
+    *,
+    derived: bool,
+    workflow: str | None = None,
+    http_timeout: float = HTTP_TIMEOUT_SEC,
+) -> tuple[int, dict[str, Any]]:
     """One ``requestPCS`` call.
 
     ``derivedFromUserAction`` is true only on the first attempt: it is what
     makes Apple notify the phone, and repeating it re-notifies on every poll.
     """
-    return _post(api, REQUEST_PCS, _pcs_body(target, derived), workflow=workflow)
+    return _post(
+        api,
+        REQUEST_PCS,
+        _pcs_body(target, derived),
+        workflow=workflow,
+        http_timeout=http_timeout,
+        service=target.key,
+        app_name=target.app_name,
+    )
 
 
-def _generate_session_id_token(api, workflow: str | None = None) -> bool:
+def _generate_session_id_token(
+    api,
+    workflow: str | None = None,
+    http_timeout: float = HTTP_TIMEOUT_SEC,
+) -> bool:
     """Mint the session-id token the web client has before ``requestPCS``.
 
     icloud.com calls this between the consent poll and the cookie request. It
@@ -522,7 +642,13 @@ def _generate_session_id_token(api, workflow: str | None = None) -> bool:
     error, because the cookie request itself is what decides the outcome.
     """
     try:
-        status, _ = _post(api, GENERATE_SESSION_ID_TOKEN, method="GET", workflow=workflow)
+        status, _ = _post(
+            api,
+            GENERATE_SESSION_ID_TOKEN,
+            method="GET",
+            workflow=workflow,
+            http_timeout=http_timeout,
+        )
     except Exception as error:  # noqa: BLE001 - best effort, never fatal
         LOGGER.debug("PCS session-id token request failed: %s", type(error).__name__)
         return False
@@ -531,23 +657,27 @@ def _generate_session_id_token(api, workflow: str | None = None) -> bool:
 
 def ensure_pcs(
     api,
-    service: str,
+    service: str | PCSTarget,
     *,
     on_waiting: Callable[[], None] | None = None,
     interrupt: Callable[[], bool] | None = None,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     max_attempts: int | None = None,
     interval: float = DEFAULT_INTERVAL_SEC,
+    http_timeout: float = HTTP_TIMEOUT_SEC,
 ) -> PCSResult:
     """Make the PCS cookies for ``service`` available, or explain why not.
 
-    Returns immediately with zero requests when the cookies are already held
-    and unexpired, or when the service does not advertise ``pcsRequired``.
+    ``service`` is a key of :data:`TARGETS` (``"photos"`` or ``"drive"``) or
+    an explicit :class:`PCSTarget`. Returns immediately with zero requests
+    when the cookies are already held and unexpired, or when the service does
+    not advertise ``pcsRequired``.
 
     ``on_waiting`` fires at most once, immediately before the first blocking
     poll -- the hook a consumer uses to tell its user to approve the prompt.
     ``interrupt`` is polled between attempts; when it answers true the call
-    returns ``status="aborted"`` so a daemon stays responsive.
+    returns ``status="aborted"`` so a daemon stays responsive. ``http_timeout``
+    bounds each individual HTTP request.
 
     Raises an :class:`ICloudPyPCSRequiredException` subclass for every failure,
     each carrying the service and app name.
@@ -572,7 +702,7 @@ def ensure_pcs(
         )
 
     workflow = _new_workflow()
-    state = web_access_state(api, target.key, workflow=workflow)
+    state = web_access_state(api, target, workflow=workflow, http_timeout=http_timeout)
     if state.is_web_access_allowed is False:
         raise ICloudPyWebAccessDisabledException(
             "Advanced Data Protection is on but 'Access iCloud Data on the Web' is off. "
@@ -594,14 +724,15 @@ def ensure_pcs(
     budget = _attempts(timeout, interval, max_attempts)
     # One deadline for the whole call. ``budget`` bounds each phase's polls,
     # but the consent wait and the cookie poll are sequential, so without a
-    # shared deadline a caller asking for 100 s could be made to wait ~200 s.
+    # shared deadline a caller asking for ``timeout`` seconds could be made to
+    # wait about twice that.
     deadline = time.monotonic() + timeout if timeout > 0 else None
 
     consented = state.is_device_consented
     if consented is None:
         # Unknown consent. A request with derivedFromUserAction=False cannot
         # push a prompt, so it is safe to ask Apple what it thinks first.
-        status, payload = _request_pcs(api, target, derived=False, workflow=workflow)
+        status, payload = _request_pcs(api, target, derived=False, workflow=workflow, http_timeout=http_timeout)
         outcome = _classify(status, payload)
         if outcome == _ACQUIRED:
             return _acquired(api, target, state.adp)
@@ -625,7 +756,7 @@ def ensure_pcs(
 
     if not consented:
         waiting()
-        if not request_device_consent(api, target.key, workflow=workflow):
+        if not request_device_consent(api, target, workflow=workflow, http_timeout=http_timeout):
             raise ICloudPyPCSRequiredException(
                 "Apple did not send the approval prompt to a trusted device.",
                 service=target.key,
@@ -645,7 +776,7 @@ def ensure_pcs(
             if _past_deadline(deadline):
                 break
             _sleep(interval)
-            state = web_access_state(api, target.key, workflow=workflow)
+            state = web_access_state(api, target, workflow=workflow, http_timeout=http_timeout)
             if state.is_device_consented:
                 approved = True
                 break
@@ -672,9 +803,9 @@ def ensure_pcs(
         if attempt == 0:
             # The web client mints this between consent and the cookie
             # request. Best effort: it never decides the outcome.
-            _generate_session_id_token(api, workflow)
+            _generate_session_id_token(api, workflow, http_timeout=http_timeout)
         derived = attempt == 0
-        status, payload = _request_pcs(api, target, derived=derived, workflow=workflow)
+        status, payload = _request_pcs(api, target, derived=derived, workflow=workflow, http_timeout=http_timeout)
         outcome = _classify(status, payload)
         if outcome == _ACQUIRED:
             return _acquired(api, target, state.adp)

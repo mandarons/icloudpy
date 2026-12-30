@@ -892,7 +892,7 @@ class ICloudPyService:
         enabled -- a partial web session sets it too.
 
         Args:
-            service: ``"photos"`` or ``"drive"``.
+            service: ``"photos"``, ``"drive"``, or a :class:`icloudpy.pcs.PCSTarget`.
 
         Returns:
             bool: Whether Apple advertises a PCS cookie for the service.
@@ -907,10 +907,10 @@ class ICloudPyService:
         caller decides when to wait and what to tell the user meanwhile.
 
         Args:
-            service: ``"photos"`` or ``"drive"``.
+            service: ``"photos"``, ``"drive"``, or a :class:`icloudpy.pcs.PCSTarget`.
             **kwargs: Forwarded to :func:`icloudpy.pcs.ensure_pcs`
                 (``on_waiting``, ``interrupt``, ``timeout``,
-                ``max_attempts``, ``interval``).
+                ``max_attempts``, ``interval``, ``http_timeout``).
 
         Returns:
             icloudpy.pcs.PCSResult: Status of the attempt.

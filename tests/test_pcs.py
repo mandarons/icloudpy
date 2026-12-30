@@ -18,6 +18,7 @@ import pytest
 from icloudpy import pcs
 from icloudpy.exceptions import (
     ICloudPyPCSAppNameMismatchException,
+    ICloudPyPCSConnectionException,
     ICloudPyPCSRequiredException,
     ICloudPyPCSTimeoutException,
     ICloudPyWebAccessDisabledException,
@@ -235,6 +236,18 @@ class EnsurePCSConsentTest(PCSTestBase):
         with pytest.raises(ICloudPyPCSRequiredException):
             pcs.ensure_pcs(self.api, "photos")
 
+    def test_prompt_accepted_without_notification_field(self):
+        # Apple is not guaranteed to echo isDeviceConsentNotificationSent;
+        # icloudpd proceeds on any accepted call, so a missing field is sent.
+        self.backend.push(200, web_state(consented=False))
+        self.backend.push(200, {})
+        self.backend.push(200, web_state(consented=True))
+        self.backend.push(200, {"status": "success"}, PHOTOS_COOKIES)
+
+        result = pcs.ensure_pcs(self.api, "photos")
+
+        assert result.status == pcs.ACQUIRED
+
     def test_consent_timeout_is_bounded(self):
         self.backend.push(200, web_state(consented=False))
         self.backend.push(200, {"isDeviceConsentNotificationSent": True})
@@ -279,6 +292,34 @@ class EnsurePCSPollingTest(PCSTestBase):
             pcs.ensure_pcs(self.api, "photos")
 
         assert set(caught.value.missing) == set(PHOTOS_COOKIES)
+
+    def test_partial_cookie_set_is_accepted_with_warning(self):
+        self.backend.push(200, web_state())
+        self.backend.push(200, {"status": "success"}, (PHOTOS_COOKIES[0],))
+
+        with self.assertLogs("icloudpy.pcs", level="WARNING") as logs:
+            result = pcs.ensure_pcs(self.api, "photos")
+
+        assert result.status == pcs.ACQUIRED
+        assert result.cookies_present == (PHOTOS_COOKIES[0],)
+        assert result.cookies_missing == (PHOTOS_COOKIES[1],)
+        assert "did not set" in logs.output[0]
+
+    def test_custom_pcstarget_is_supported(self):
+        target = pcs.PCSTarget(
+            key="notes",
+            webservice="notesws",
+            app_name="notes",
+            cookies=("X-APPLE-WEBAUTH-PCS-Notes",),
+        )
+        self.api.data["webservices"]["notesws"] = {"pcsRequired": True}
+        self.backend.push(200, web_state())
+        self.backend.push(200, {"status": "success"}, target.cookies)
+
+        result = pcs.ensure_pcs(self.api, target)
+
+        assert result.service == "notes"
+        assert self.backend.bodies()[-1]["appName"] == "notes"
 
     def test_derived_from_user_action_only_on_first_attempt(self):
         self.backend.push(200, web_state())
@@ -456,6 +497,64 @@ class PCSTransportTest(TestCase):
         assert pcs._params(self.api)["dsid"] == "synthetic-dsid"
         self.api.data = {"webservices": {}, "dsInfo": {}}
         assert "dsid" not in pcs._params(self.api)
+
+    def test_pcs_requests_send_browser_user_agent_and_custom_timeout(self):
+        sessions = []
+
+        class FakeResponse:
+            status_code = 200
+
+            def json(self):
+                return {}
+
+        class FakeRequestsSession:
+            def __init__(self):
+                self.headers = {}
+                sessions.append(self)
+
+            def post(self, url, **kwargs):
+                self.kwargs = kwargs
+                return FakeResponse()
+
+        with patch.object(pcs.requests, "Session", FakeRequestsSession):
+            pcs._post(
+                self.api,
+                pcs.REQUEST_PCS,
+                pcs._pcs_body(pcs._target("drive"), True),
+                http_timeout=7.5,
+                service="drive",
+                app_name="iclouddrive",
+            )
+
+        assert sessions[0].headers["User-Agent"] == pcs.USER_AGENT
+        assert sessions[0].kwargs["timeout"] == 7.5
+
+    def test_connection_errors_are_wrapped_with_shape_and_context(self):
+        class ExplodingSession:
+            def __init__(self):
+                self.headers = {}
+
+            def post(self, url, **kwargs):
+                raise pcs.requests.ConnectionError("network down")
+
+        with patch.object(pcs.requests, "Session", ExplodingSession):
+            with pytest.raises(ICloudPyPCSConnectionException) as caught:
+                pcs._post(
+                    self.api,
+                    pcs.REQUEST_PCS,
+                    pcs._pcs_body(pcs._target("drive"), True),
+                    service="drive",
+                    app_name="iclouddrive",
+                )
+
+        message = str(caught.value)
+        assert caught.value.service == "drive"
+        assert caught.value.app_name == "iclouddrive"
+        assert "ConnectionError" in message
+        assert "requestPCS" in message
+        assert "clientBuildNumber" in message
+        assert "synthetic-dsid" not in message
+        assert "synthetic-client" not in message
 
     def test_params_carry_client_identity_without_account_data(self):
         self.api.data = []
@@ -819,6 +918,38 @@ class PCSWireShapeTest(TestCase):
         assert "synthetic" not in message
         assert "synthetic-dsid" not in message
         assert "synthetic-client" not in message
+
+    def test_web_access_state_error_payload_reports_message_and_status(self):
+        self.queue.append((422, {"status": "failure", "message": "envelope rejected"}, ()))
+
+        with pytest.raises(ICloudPyPCSRequiredException) as caught:
+            pcs.ensure_pcs(self.api, "photos")
+
+        message = str(caught.value)
+        assert "422" in message
+        assert "envelope rejected" in message
+
+    def test_web_access_state_401_is_session_incomplete(self):
+        self.queue.append((401, {"status": "failure"}, ()))
+
+        with pytest.raises(ICloudPyWebSessionIncompleteException):
+            pcs.ensure_pcs(self.api, "photos")
+
+    def test_http_timeout_is_applied_to_every_request(self):
+        self.queue.extend(
+            [
+                (200, web_state(consented=False), ()),
+                (200, {}, ()),
+                (200, web_state(consented=True), ()),
+                (200, {}, ()),
+                (200, {"status": "success"}, PHOTOS_COOKIES),
+            ]
+        )
+
+        result = pcs.ensure_pcs(self.api, "photos", http_timeout=12.5)
+
+        assert result.status == pcs.ACQUIRED
+        assert {kwargs["timeout"] for _, _, kwargs in self.requests_seen} == {12.5}
 
     def test_shape_helper_reports_names_only(self):
         shape = pcs._shape(

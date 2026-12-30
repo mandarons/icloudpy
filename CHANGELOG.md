@@ -24,7 +24,17 @@ release, including older ones, are on the
   `workflowUuid` in a `text/plain` JSON body — because a request without them
   is answered `422` with an empty body. A rejected request reports its own
   shape (parameter, body-key and cookie *names*, never values), so a failure
-  can be pasted into a report without exposing account data. This is **not**
+  can be pasted into a report without exposing account data. PCS requests
+  send the browser `User-Agent` that Apple's web client and icloudpd send; a
+  custom `PCSTarget` lets callers unlock other PCS-protected services;
+  `http_timeout` bounds each HTTP request, and the default wait is now 120
+  seconds with a 3-second poll. A partial cookie set is logged and accepted,
+  while zero expected cookies still raises
+  `ICloudPyPCSAppNameMismatchException` (now a subclass of
+  `ICloudPyPCSRequiredException`). Network failures raise
+  `ICloudPyPCSConnectionException`, and an error payload from
+  `requestWebAccessState` is reported instead of being read as an unknown
+  state. This is **not**
   unattended support: approval recurs
   whenever the cookies expire
   ([#20](https://github.com/mandarons/icloudpy/issues/20)).

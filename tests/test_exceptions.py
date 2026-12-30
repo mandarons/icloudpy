@@ -3,6 +3,7 @@
 from icloudpy.exceptions import (
     ICloudPyAPIResponseException,
     ICloudPyPCSAppNameMismatchException,
+    ICloudPyPCSConnectionException,
     ICloudPyPCSRequiredException,
     ICloudPyPCSTimeoutException,
     ICloudPyWebAccessDisabledException,
@@ -42,6 +43,9 @@ class TestPCSErrorContext:
     def test_web_access_disabled_is_a_pcs_error(self):
         assert isinstance(ICloudPyWebAccessDisabledException("off"), ICloudPyPCSRequiredException)
 
+    def test_connection_is_a_pcs_error(self):
+        assert isinstance(ICloudPyPCSConnectionException("down"), ICloudPyPCSRequiredException)
+
     def test_app_name_mismatch_records_cookies(self):
         error = ICloudPyPCSAppNameMismatchException(
             "missing",
@@ -50,3 +54,13 @@ class TestPCSErrorContext:
         )
         assert error.expected == ("A", "B")
         assert error.missing == ("B",)
+        assert isinstance(error, ICloudPyPCSRequiredException)
+
+    def test_app_name_mismatch_carries_context(self):
+        error = ICloudPyPCSAppNameMismatchException(
+            "missing",
+            service="photos",
+            app_name="photos",
+        )
+        assert error.service == "photos"
+        assert error.app_name == "photos"
