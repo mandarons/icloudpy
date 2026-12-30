@@ -322,8 +322,16 @@ class ICloudPyService:
 
         self.session = ICloudPySession(self)
         self.session.verify = verify
+        # Match the working clients: use the browser fingerprint from the very
+        # first sign-in request onward, not just on the PCS calls. A session
+        # created under ``python-requests`` can be refused when it later asks
+        # the setup service for web access (HTTP 422).
         self.session.headers.update(
-            {"Origin": self.home_endpoint, "Referer": f"{self.home_endpoint}/"},
+            {
+                "Origin": self.home_endpoint,
+                "Referer": f"{self.home_endpoint}/",
+                "User-Agent": pcs.USER_AGENT,
+            },
         )
 
         cookiejar_path = self.cookiejar_path

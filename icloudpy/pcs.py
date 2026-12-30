@@ -87,10 +87,11 @@ CLIENT_MASTERING_NUMBER = "2522B2"
 #: tags every call in one acquisition attempt with a shared ``workflowUuid``.
 PCS_CONTENT_TYPE = "text/plain;charset=UTF-8"
 
-#: The browser fingerprint the working implementations (icloudpd and the
-#: icloud.com web client) send. ``requests`` advertises ``python-requests`` by
-#: default, and the PCS endpoints validate the client context; icloudpd's
-#: field-tested flow sets this header on every request.
+#: The browser fingerprint the working implementations (icloudpd, rclone,
+#: timlaing/pyicloud and the icloud.com web client) send. ``requests``
+#: advertises ``python-requests`` by default, and Apple's sign-in/web-access
+#: flow validates the client context; the service session sets this header
+#: from initialization so sign-in, accountLogin and PCS calls share it.
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -248,9 +249,8 @@ def _new_session(api) -> requests.Session:
     session = requests.Session()
     session.cookies = api.session.cookies
     session.headers.update(dict(api.session.headers))
-    # icloudpy's session sets only Origin/Referer, so requests would send its
-    # own ``python-requests`` UA. The working icloudpd flow sends a browser UA
-    # on every request; do the same for PCS calls.
+    # The service session carries this header already; keep the fallback for
+    # bare sessions (and tests) that only set Origin/Referer.
     session.headers["User-Agent"] = USER_AGENT
     session.verify = getattr(api.session, "verify", True)
     return session
@@ -293,15 +293,27 @@ def _shape(api, method: str, path: str, body: dict[str, Any] | None) -> str:
 
     The *values* are the private part -- ``dsid``, ``clientId``, cookie values,
     the account's Apple ID -- so only the schema is described: which query
-    parameters, which body keys, which cookie names, and the content type. That
-    is what shows whether Apple rejected the request shape or the account
-    state, and it is safe to paste into an issue.
+    parameters, which body keys, which header names, which cookie names, and
+    the content type. Build numbers are not personal and are included so a
+    report shows which client fingerprint was sent. This is what shows whether
+    Apple rejected the request shape or the account state, and it is safe to
+    paste into an issue.
     """
-    params = ", ".join(sorted(_params(api)))
+    params = ", ".join(
+        f"{name}={value}" if name in ("clientBuildNumber", "clientMasteringNumber") else name
+        for name, value in sorted(_params(api).items())
+    )
     keys = ", ".join(sorted(body)) if body else ""
+    headers = set(api.session.headers)
+    if method != "GET":
+        headers.add("Content-Type")
+    header_names = ", ".join(sorted(headers))
     cookies = ", ".join(sorted({cookie.name for cookie in api.session.cookies}))
     content_type = PCS_CONTENT_TYPE if method != "GET" else ""
-    return f"{method} {path} params=[{params}] body=[{keys}] content-type={content_type or '-'} cookies=[{cookies}]"
+    return (
+        f"{method} {path} params=[{params}] body=[{keys}] content-type={content_type or '-'} "
+        f"headers=[{header_names}] cookies=[{cookies}]"
+    )
 
 
 def _post(
@@ -352,6 +364,11 @@ def _post(
         ) from error
     LOGGER.debug("PCS request %s -> HTTP %s", _shape(api, method, path, sent), response.status_code)
     payload = _json_payload(response)
+    if response.status_code >= 400:
+        response_headers = sorted(getattr(response, "headers", None) or {})
+        LOGGER.debug("PCS %s response headers: %s", path, response_headers)
+        if not payload:
+            payload = {"_response_headers": response_headers}
     session_store.save_cookies(api)
     return response.status_code, payload
 
@@ -378,7 +395,11 @@ def web_access_state(
         message = str(payload.get("message") or "")
         detail = f" {message}." if message else ""
         shape = _shape(api, "POST", REQUEST_WEB_ACCESS_STATE, {"workflowUuid": None})
-        reason = f"Apple refused the web-access check with HTTP {status}.{detail} Request shape: {shape}"
+        response_headers = payload.get("_response_headers") or []
+        headers_detail = f" Response headers: [{', '.join(response_headers)}]." if response_headers else ""
+        reason = (
+            f"Apple refused the web-access check with HTTP {status}.{detail} Request shape: {shape}{headers_detail}"
+        )
         if status in (401, 421):
             raise ICloudPyWebSessionIncompleteException(
                 reason,
@@ -571,10 +592,13 @@ def _raise_for(
     """Raise the specific exception a failed outcome maps to."""
     message = str(payload.get("message") or "") or f"HTTP {status}"
     detail = f" Request shape: {shape}" if shape else ""
+    response_headers = payload.get("_response_headers") or []
+    headers_detail = f" Response headers: [{', '.join(response_headers)}]." if response_headers else ""
     if outcome == _WEB_ACCESS_OFF:
         raise ICloudPyWebAccessDisabledException(
-            "Advanced Data Protection is on but 'Access iCloud Data on the Web' is off. "
-            "Turn it on in Settings -> Apple ID -> iCloud, then retry.",
+            "Advanced Data Protection is on but web access to iCloud data is off. "
+            "Turn on 'Allow Data Access' in Settings -> Apple ID -> iCloud -> iCloud.com "
+            "(called 'Access iCloud Data on the Web' before iOS 26), then retry.",
             service=target.key,
             app_name=target.app_name,
         )
@@ -585,7 +609,7 @@ def _raise_for(
             app_name=target.app_name,
         )
     raise ICloudPyPCSRequiredException(
-        f"Apple refused the data-access request for '{target.app_name}': {message}.{detail}",
+        f"Apple refused the data-access request for '{target.app_name}': {message}.{detail}{headers_detail}",
         service=target.key,
         app_name=target.app_name,
     )
@@ -705,8 +729,9 @@ def ensure_pcs(
     state = web_access_state(api, target, workflow=workflow, http_timeout=http_timeout)
     if state.is_web_access_allowed is False:
         raise ICloudPyWebAccessDisabledException(
-            "Advanced Data Protection is on but 'Access iCloud Data on the Web' is off. "
-            "Turn it on in Settings -> Apple ID -> iCloud, then retry.",
+            "Advanced Data Protection is on but web access to iCloud data is off. "
+            "Turn on 'Allow Data Access' in Settings -> Apple ID -> iCloud -> iCloud.com "
+            "(called 'Access iCloud Data on the Web' before iOS 26), then retry.",
             service=target.key,
             app_name=target.app_name,
             web_access=state,

@@ -392,7 +392,9 @@ class EnsurePCSErrorTest(PCSTestBase):
         with pytest.raises(ICloudPyWebAccessDisabledException) as caught:
             pcs.ensure_pcs(self.api, "photos")
 
-        assert "Access iCloud Data on the Web" in str(caught.value)
+        message = str(caught.value)
+        assert "Access iCloud Data on the Web" in message
+        assert "Allow Data Access" in message
 
     def test_missing_web_auth_cookie_raises_incomplete(self):
         self.api.session.cookies.clear()
@@ -556,6 +558,31 @@ class PCSTransportTest(TestCase):
         assert "synthetic-dsid" not in message
         assert "synthetic-client" not in message
 
+    def test_error_response_headers_are_reported_by_name(self):
+        class FakeResponse:
+            status_code = 422
+            headers = {"X-Apple-Request-UUID": "synthetic-request", "Content-Length": "0"}
+
+            def json(self):
+                return {}
+
+        class FakeRequestsSession:
+            def __init__(self):
+                self.headers = {}
+
+            def post(self, url, **kwargs):
+                return FakeResponse()
+
+        with patch.object(pcs.requests, "Session", FakeRequestsSession):
+            with pytest.raises(ICloudPyPCSRequiredException) as caught:
+                pcs.web_access_state(self.api, "drive")
+
+        message = str(caught.value)
+        assert "422" in message
+        assert "headers=[Content-Type, Origin, Referer]" in message
+        assert "Response headers: [Content-Length, X-Apple-Request-UUID]." in message
+        assert "synthetic-request" not in message
+
     def test_params_carry_client_identity_without_account_data(self):
         self.api.data = []
         params = pcs._params(self.api)
@@ -709,6 +736,9 @@ class PCSServiceFacadeTest(TestCase):
     def test_ensure_pcs_delegates(self):
         self.service._webservices = {"drivews": {}}
         assert self.service.ensure_pcs("drive").status == pcs.NOT_REQUIRED
+
+    def test_service_session_carries_browser_user_agent(self):
+        assert self.service.session.headers["User-Agent"] == pcs.USER_AGENT
 
     def test_fast_path_works_on_a_real_service(self):
         add_cookie(self.service, PHOTOS_COOKIES[0])
@@ -959,8 +989,9 @@ class PCSWireShapeTest(TestCase):
             {"appName": "photos", "derivedFromUserAction": True, "workflowUuid": "abc"},
         )
 
-        assert "params=[clientBuildNumber, clientId, clientMasteringNumber, dsid]" in shape
+        assert "params=[clientBuildNumber=2522Project44, clientId, clientMasteringNumber=2522B2, dsid]" in shape
         assert "body=[appName, derivedFromUserAction, workflowUuid]" in shape
+        assert "headers=[Content-Type, Origin, Referer]" in shape
         assert f"cookies=[{WEB_AUTH}]" in shape
         assert "synthetic-dsid" not in shape
         assert "synthetic-client" not in shape

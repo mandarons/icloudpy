@@ -84,7 +84,7 @@ if api.pcs_required_for("photos"):
 
 Requirements and caveats:
 
-- `Settings > [your name] > iCloud > Access iCloud Data on the Web` must be enabled. If it is off, `ensure_pcs()` raises `ICloudPyWebAccessDisabledException`.
+- `Settings > [your name] > iCloud > iCloud.com > Allow Data Access` must be enabled (called `Access iCloud Data on the Web` before iOS 26). If it is off, `ensure_pcs()` raises `ICloudPyWebAccessDisabledException`.
 - If the cookies are already present and unexpired, or the service does not advertise `pcsRequired`, the call returns immediately without making a request.
 - Failures raise subclasses of `ICloudPyPCSRequiredException` (`ICloudPyWebAccessDisabledException`, `ICloudPyWebSessionIncompleteException`, `ICloudPyPCSTimeoutException`, `ICloudPyPCSConnectionException`, `ICloudPyPCSAppNameMismatchException`).
 - Approval is required again whenever the PCS cookies expire; this is not unattended support.
