@@ -30,6 +30,7 @@ from icloudpy.services import (
     FindMyiPhoneServiceManager,
     PhotosService,
     RemindersService,
+    SharedStreamsService,
 )
 from icloudpy.utils import get_password_from_keyring
 
@@ -42,6 +43,23 @@ HEADER_DATA = {
     "X-Apple-TwoSV-Trust-Token": "trust_token",
     "scnt": "scnt",
 }
+
+
+def _retry_srp_init(response):
+    """Match only the transient Apple sign-in error observed in icloudpd #1530."""
+    if response.status_code != 400 or "Retry-After" in response.headers:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    errors = body.get("serviceErrors") if isinstance(body, dict) else None
+    return (
+        isinstance(errors, list)
+        and len(errors) == 1
+        and isinstance(errors[0], dict)
+        and str(errors[0].get("code")) == "-900007"
+    )
 
 
 class ICloudPyPasswordFilter(logging.Filter):
@@ -67,6 +85,7 @@ class ICloudPySession(Session):
         Session.__init__(self)
 
     def request(self, method, url, **kwargs):  # pylint: disable=arguments-differ
+        raw_download = kwargs.pop("_raw_download", False)
         # Charge logging to the right service endpoint
         callee = inspect.stack()[2]
         module = inspect.getmodule(callee[0])
@@ -107,6 +126,7 @@ class ICloudPySession(Session):
                     except ICloudPyAPIResponseException:
                         LOGGER.debug("Re-authentication failed")
                     kwargs["retried"] = True
+                    kwargs["_raw_download"] = raw_download
                     return self.request(method, url, **kwargs)
             except Exception:
                 pass
@@ -119,9 +139,16 @@ class ICloudPySession(Session):
                 )
                 request_logger.debug(api_error)
                 kwargs["retried"] = True
+                kwargs["_raw_download"] = raw_download
                 return self.request(method, url, **kwargs)
 
             self._raise_error(response.status_code, response.reason)
+
+        # A JSON document is file content, even when it contains API error keys.
+        # Return successful downloads untouched; failures were handled above and
+        # keep the session's retry behaviour and exception types.
+        if raw_download and response.ok:
+            return response
 
         if content_type not in json_mimetypes:
             return response
@@ -315,6 +342,7 @@ class ICloudPyService:
 
         self._drive = None
         self._photos = None
+        self._shared_albums = None
 
     def authenticate(self, force_refresh=False, service=None):
         """
@@ -352,14 +380,6 @@ class ICloudPyService:
         if not login_successful:
             LOGGER.debug("Authenticating as %s", self.user["accountName"])
 
-            headers = self._get_auth_headers()
-
-            if self.session_data.get("scnt"):
-                headers["scnt"] = self.session_data.get("scnt")
-
-            if self.session_data.get("session_id"):
-                headers["X-Apple-ID-Session-Id"] = self.session_data.get("session_id")
-
             class SrpPassword:
                 def __init__(self, password: str):
                     self.password = password
@@ -389,31 +409,48 @@ class ICloudPyService:
             srp_password = SrpPassword(self.user["password"])
             srp.rfc5054_enable()
             srp.no_username_in_x()
-            usr = srp.User(
-                self.user["accountName"],
-                srp_password,
-                hash_alg=srp.SHA256,
-                ng_type=srp.NG_2048,
-            )
+            # A second init needs a fresh SRP challenge and the updated session headers.
+            for attempt in range(2):
+                headers = self._get_auth_headers()
 
-            uname, a_bytes = usr.start_authentication()
+                if self.session_data.get("scnt"):
+                    headers["scnt"] = self.session_data.get("scnt")
 
-            data = {
-                "a": base64.b64encode(a_bytes).decode(),
-                "accountName": uname,
-                "protocols": ["s2k", "s2k_fo"],
-            }
+                if self.session_data.get("session_id"):
+                    headers["X-Apple-ID-Session-Id"] = self.session_data.get("session_id")
 
-            try:
-                response = self.session.post(
-                    f"{self.auth_endpoint}/signin/init",
-                    data=json.dumps(data),
-                    headers=headers,
+                usr = srp.User(
+                    self.user["accountName"],
+                    srp_password,
+                    hash_alg=srp.SHA256,
+                    ng_type=srp.NG_2048,
                 )
-                response.raise_for_status()
-            except ICloudPyAPIResponseException as error:
-                msg = "Failed to initiate srp authentication."
-                raise ICloudPyFailedLoginException(msg, error) from error
+
+                uname, a_bytes = usr.start_authentication()
+
+                data = {
+                    "a": base64.b64encode(a_bytes).decode(),
+                    "accountName": uname,
+                    "protocols": ["s2k", "s2k_fo"],
+                }
+
+                try:
+                    response = self.session.post(
+                        f"{self.auth_endpoint}/signin/init",
+                        data=json.dumps(data),
+                        headers=headers,
+                    )
+                    if attempt == 0 and _retry_srp_init(response):
+                        LOGGER.debug(
+                            "Retrying SRP initialization after HTTP %s error -900007",
+                            response.status_code,
+                        )
+                        continue
+                    response.raise_for_status()
+                    break
+                except ICloudPyAPIResponseException as error:
+                    msg = "Failed to initiate srp authentication."
+                    raise ICloudPyFailedLoginException(msg, error) from error
 
             body = response.json()
 
@@ -516,6 +553,7 @@ class ICloudPyService:
             "X-Apple-OAuth-Response-Mode": "web_message",
             "X-Apple-OAuth-Response-Type": "code",
             "X-Apple-OAuth-State": self.client_id,
+            "X-Apple-Frame-Id": self.client_id,
             "X-Apple-Widget-Key": "d39ba9916b7251055b22c7f910e2ea796ee65e98b2ddecea8f5dde8d9d1a815d",
         }
         if overrides:
@@ -852,6 +890,18 @@ class ICloudPyService:
                 require_finished_index=self.photos_require_finished_index,
             )
         return self._photos
+
+    @property
+    def shared_albums(self):
+        """Gets the 'Shared Albums' service."""
+        if not self._shared_albums:
+            service_root = self._get_webservice_url("sharedstreams")
+            self._shared_albums = SharedStreamsService(
+                service_root,
+                self.session,
+                {**self.params, "dsid": self.data["dsInfo"]["dsid"]},
+            )
+        return self._shared_albums
 
     @property
     def calendar(self):

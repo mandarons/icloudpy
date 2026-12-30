@@ -8,6 +8,7 @@ from unittest.mock import patch  # pylint: disable=no-name-in-module,import-erro
 import pytest
 
 from icloudpy import cmdline
+from icloudpy.exceptions import ICloudPyAPIResponseException, ICloudPyFailedLoginException
 
 from . import ICloudPyServiceMock
 from .const import AUTHENTICATED_USER, REQUIRES_2FA_USER, VALID_2FA_CODE, VALID_PASSWORD
@@ -73,6 +74,32 @@ class TestCmdline(TestCase):
             match="Bad username or password for invalid_user",
         ):
             self.main(["--username", "invalid_user", "--password", "invalid_pass"])
+
+    @patch("icloudpy.cmdline.utils.password_exists_in_keyring", return_value=True)
+    @patch("icloudpy.cmdline.utils.delete_password_in_keyring")
+    def test_service_error_preserves_status(
+        self,
+        mock_delete_password,
+        mock_password_exists,
+    ):
+        """A 503 service error is reported as such, not as bad credentials."""
+        api_error = ICloudPyAPIResponseException("Service Temporarily Unavailable", 503)
+
+        def fail_login(*args, **kwargs):
+            raise ICloudPyFailedLoginException(
+                "Failed to initiate srp authentication.",
+                api_error,
+            ) from api_error
+
+        with patch.object(cmdline, "ICloudPyService", side_effect=fail_login):
+            with pytest.raises(ICloudPyAPIResponseException) as exc_info:
+                self.main(["--username", "user@example.com", "--password", "secret", "--non-interactive"])
+
+        assert exc_info.value is api_error
+        assert exc_info.value.code == 503
+        assert "503" in str(exc_info.value)
+        mock_password_exists.assert_not_called()
+        mock_delete_password.assert_not_called()
 
     @patch("keyring.get_password", return_value=None)
     @patch("icloudpy.cmdline.input")

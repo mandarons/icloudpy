@@ -52,6 +52,39 @@ release, including older ones, are on the
 - Both files are now created owner-readable only (`0600`). The `.session`
   file, which holds the session and trust tokens, was previously created with
   the process umask (`0644` in a default container).
+- Drive: downloading a file whose contents are JSON (for example, a document
+  containing `error` or `reason` fields) returns the file instead of raising
+  `ICloudPyAPIResponseException`, and streamed downloads no longer consume the
+  response body before the caller reads it. Failed data-token transfers keep
+  the session's retry behaviour and the library's exception type with Apple's
+  error detail ([#238](https://github.com/mandarons/icloudpy/pull/238)).
+
+## [0.13.0] - 2026-12-29
+
+### Added
+
+- Shared Albums: `api.shared_albums` lists the Shared Albums the account owns or
+  subscribes to, and the photos and videos in each. `changes()` returns the
+  albums with what changed since a saved `rootctag`, `views()` fills in each
+  album's name and change tag, and `SharedAlbum.assets()` yields `SharedAsset`
+  objects with the same `filename`, `versions` and `download()` as `PhotoAsset`.
+  A page that fails raises rather than reading as an empty album. Accounts
+  without the service raise `ICloudPyServiceNotActivatedException`, as the other
+  services do ([#230](https://github.com/mandarons/icloudpy/pull/230)).
+
+### Fixed
+
+- Sign-in: send the `X-Apple-Frame-Id` header, matching `X-Apple-OAuth-State`,
+  and retry the initial SRP request once when Apple responds with HTTP 400 and
+  service error `-900007` (without `Retry-After`), using a fresh challenge and
+  updated session headers. This addresses the HTTP 503 and
+  `RuntimeError: Bad username or password` failures during sign-in
+  ([#231](https://github.com/mandarons/icloudpy/pull/231)).
+- CLI: a service-side sign-in failure such as HTTP 503 is reported with its
+  service error and HTTP status instead of `Bad username or password`, and the
+  stored keyring password is left untouched
+  ([#235](https://github.com/mandarons/icloudpy/issues/235),
+  [#237](https://github.com/mandarons/icloudpy/pull/237)).
 
 ## [0.12.0] - 2026-10-25
 

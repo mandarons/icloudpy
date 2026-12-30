@@ -76,6 +76,10 @@ LOGIN_WORKING = {
         },
         "notes": {"url": "https://p38-notesws.icloud.com:443", "status": "active"},
         "mail": {"url": "https://p38-mailws.icloud.com:443", "status": "active"},
+        "sharedstreams": {
+            "url": "https://p31-sharedstreams.icloud.com:443",
+            "status": "active",
+        },
         "ckdatabasews": {
             "pcsRequired": True,
             "url": "https://p31-ckdatabasews.icloud.com:443",
@@ -259,6 +263,10 @@ LOGIN_2FA = {
         },
         "notes": {"url": "https://p38-notesws.icloud.com:443", "status": "active"},
         "mail": {"url": "https://p38-mailws.icloud.com:443", "status": "active"},
+        "sharedstreams": {
+            "url": "https://p31-sharedstreams.icloud.com:443",
+            "status": "active",
+        },
         "ckdatabasews": {
             "pcsRequired": True,
             "url": "https://p31-ckdatabasews.icloud.com:443",
