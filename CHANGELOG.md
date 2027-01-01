@@ -6,8 +6,55 @@ release, including older ones, are on the
 
 ## [Unreleased]
 
+### Added
+
+- Advanced Data Protection (ADP) support. An ADP account keeps its iCloud
+  data end-to-end encrypted, so a web session cannot read it until Apple
+  releases per-service encryption (PCS) cookies to that session — and Apple
+  does that only after the user approves a prompt on a trusted device.
+  `api.pcs_required_for(service)` reports, without a request, whether a
+  service advertises `pcsRequired`; `api.ensure_pcs(service, on_waiting=…,
+  timeout=…)` runs Apple's three-step flow and returns a `PCSResult`.
+  `on_waiting` fires once, just before the first blocking poll, so a caller
+  can tell its user to approve the prompt; `interrupt` keeps a daemon
+  responsive. Failures raise `ICloudPyPCSRequiredException` subclasses that
+  name the cause (web access off, session cannot request access, timeout,
+  wrong `appName`). Every PCS request is shaped the way Apple's web client
+  shapes it — the client build numbers in the query string and a per-attempt
+  `workflowUuid` in a `text/plain` JSON body — because a request without them
+  is answered `422` with an empty body. A rejected request reports its own
+  shape (parameter, body-key and cookie *names*, never values), so a failure
+  can be pasted into a report without exposing account data. The service
+  session now sends the browser `User-Agent` from sign-in onward (as icloudpd
+  does), so SRP sign-in, `accountLogin` and PCS calls share one client
+  fingerprint; a custom `PCSTarget` lets callers unlock other PCS-protected
+  services; `http_timeout` bounds each HTTP request, and the default wait is
+  now 120 seconds with a 3-second poll. A partial cookie set is logged and
+  accepted, while zero expected cookies still raises
+  `ICloudPyPCSAppNameMismatchException` (now a subclass of
+  `ICloudPyPCSRequiredException`). Network failures raise
+  `ICloudPyPCSConnectionException`, an error payload or response headers from
+  `requestWebAccessState` are reported instead of being read as an unknown
+  state, and the failure shape includes header names and client build numbers.
+  The web-access-disabled message now names the iOS 26 setting (`Allow Data
+  Access` under iCloud → iCloud.com). This is **not**
+  unattended support: approval recurs
+  whenever the cookies expire
+  ([#20](https://github.com/mandarons/icloudpy/issues/20)).
+- `api.terms_update_needed` and `api.repair_needed` surface Apple's
+  `termsUpdateNeeded` / `isRepairNeeded` flags, which otherwise show up only
+  as an unexplained data-access failure.
+
 ### Fixed
 
+- The session file and the cookie jar are written atomically, with a
+  merge-on-write for cookies. Two instances share one cookie directory in a
+  container (the sync loop and the web UI), and each used to rewrite the whole
+  jar from its own memory, so a cookie one of them had just obtained could be
+  erased by a stale copy of the other.
+- Both files are now created owner-readable only (`0600`). The `.session`
+  file, which holds the session and trust tokens, was previously created with
+  the process umask (`0644` in a default container).
 - Drive: downloading a file whose contents are JSON (for example, a document
   containing `error` or `reason` fields) returns the file instead of raising
   `ICloudPyAPIResponseException`, and streamed downloads no longer consume the

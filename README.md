@@ -60,6 +60,35 @@ If you would like to delete a password stored in your system keyring, you can cl
 
 **_Note: Authentication will expire after an interval set by Apple, at which point you will have to re-authenticate. This interval is currently two months._**
 
+## Advanced Data Protection (ADP)
+
+Accounts with [Advanced Data Protection](https://support.apple.com/en-us/108756) keep iCloud data end-to-end encrypted. A web session cannot read it until Apple issues per-service encryption (PCS) cookies, which happens only after the account owner approves a prompt on a trusted device. `ensure_pcs()` runs that flow; it is deliberately explicit and never called automatically:
+
+```python
+from icloudpy import ICloudPyService
+from icloudpy.exceptions import ICloudPyPCSRequiredException
+
+api = ICloudPyService("jappleseed@apple.com")
+
+if api.pcs_required_for("photos"):
+    try:
+        api.ensure_pcs(
+            "photos",
+            on_waiting=lambda: print("Approve the iCloud web access request on your Apple device"),
+        )
+    except ICloudPyPCSRequiredException as error:
+        print(f"Could not unlock photos: {error}")
+```
+
+`on_waiting` fires once, just before Apple's approval poll starts, so a caller can tell its user to approve the prompt. The default wait is 120 seconds (polling every 3 seconds); pass `timeout=` / `interval=` to change it, `http_timeout=` to bound each HTTP request, or `interrupt=` (a callable returning `True`) to abort a wait from a daemon. `"drive"` is also supported; other PCS-protected services can be described with `icloudpy.pcs.PCSTarget` and passed in place of the string key.
+
+Requirements and caveats:
+
+- `Settings > [your name] > iCloud > iCloud.com > Allow Data Access` must be enabled (called `Access iCloud Data on the Web` before iOS 26). If it is off, `ensure_pcs()` raises `ICloudPyWebAccessDisabledException`.
+- If the cookies are already present and unexpired, or the service does not advertise `pcsRequired`, the call returns immediately without making a request.
+- Failures raise subclasses of `ICloudPyPCSRequiredException` (`ICloudPyWebAccessDisabledException`, `ICloudPyWebSessionIncompleteException`, `ICloudPyPCSTimeoutException`, `ICloudPyPCSConnectionException`, `ICloudPyPCSAppNameMismatchException`).
+- Approval is required again whenever the PCS cookies expire; this is not unattended support.
+
 ## Two-step and two-factor authentication (2SA/2FA)
 
 If you have enabled [two-factor authentications (2FA) or two-step authentication (2SA)](https://support.apple.com/en-us/HT204152) for the account you will have to do some extra work:
