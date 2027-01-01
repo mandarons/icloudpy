@@ -14,6 +14,8 @@ release, including older ones, are on the
   response body before the caller reads it. Failed data-token transfers keep
   the session's retry behaviour and the library's exception type with Apple's
   error detail ([#238](https://github.com/mandarons/icloudpy/pull/238)).
+- Photos: a photo with a duplicate in iCloud is read as a favorite when either
+  copy is one. Before, only the last copy Apple listed was looked at.
 
 ## [0.13.0] - 2026-12-29
 

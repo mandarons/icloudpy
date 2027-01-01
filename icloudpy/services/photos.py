@@ -589,6 +589,10 @@ class PhotoAlbum:
             for rec in response["records"]:
                 if rec["recordType"] == "CPLAsset":
                     master_id = rec["fields"]["masterRef"]["value"]["recordName"]
+                    # Copies share one master, sent once, so only the last copy is kept. A heart on any of them counts.
+                    copy = asset_records.get(master_id)
+                    if copy and (copy["fields"].get("isFavorite") or {}).get("value"):
+                        rec["fields"]["isFavorite"] = copy["fields"]["isFavorite"]
                     asset_records[master_id] = rec
                 elif rec["recordType"] == "CPLMaster":
                     master_records.append(rec)

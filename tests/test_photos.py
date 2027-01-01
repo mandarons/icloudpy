@@ -1623,6 +1623,30 @@ class UnusableZoneTests(unittest.TestCase):
         assert photos_module._zone_name({"zoneName": "PrimarySync"}) == "PrimarySync"
         assert photos_module._zone_name("PrimarySync") == "PrimarySync"
 
+    def test_a_heart_on_either_copy_of_a_photo_counts(self):
+        """Two copies share one master, which Apple sends once with both their records."""
+        album = PhotoAlbum(
+            self.photos,
+            "Test",
+            list_type="CPLAssetAndMasterByAddedDate",
+            obj_type="CPLAssetByAddedDate",
+            direction="ASCENDING",
+            zone_id={"zoneName": "PrimarySync"},
+        )
+
+        def asset(name, hearted):
+            fields = {"masterRef": {"value": {"recordName": "M"}}, "isFavorite": {"value": hearted}}
+            return {"recordType": "CPLAsset", "recordName": name, "fields": fields}
+
+        for first, last, hearted in ((1, 0, 1), (0, 1, 1), (0, 0, 0)):
+            master = {"recordType": "CPLMaster", "recordName": "M", "fields": {}}
+            pages = [{"records": [asset("A", first), asset("B", last), master]}, {"records": []}]
+            with patch.object(self.photos.session, "post") as post:
+                post.return_value.json.side_effect = pages
+                (photo,) = album.photos
+            record = photo._asset_record
+            self.assertEqual((record["recordName"], record["fields"]["isFavorite"]["value"]), ("B", hearted))
+
     def test_fetch_folders_fatal_error_raises_zone_labelled_exception(self):
         """A definitive rejection names the zone and keeps the API type."""
         fatal = ICloudPyAPIResponseException("Index has invalid data", "BAD_REQUEST")
